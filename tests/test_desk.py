@@ -11,7 +11,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from signal_desk import app as service
 from signal_desk.app import Desk, create_app
-from signal_desk.ingest import AnthropicExtractor, public_endpoint, scan
+from signal_desk.ingest import Extractor, public_endpoint, scan
+from signal_desk.llm import LLM
 from signal_desk.market import BENCHMARK, UNIVERSE, History, Market
 from signal_desk.portfolio import optimize
 from signal_desk.schemas import Claim, Extraction, Forecast
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def desk(tmp_path):
     store = Store(tmp_path / "desk.sqlite3")
     market = Market(store, ROOT / "data/prices", offline=True, provider=object())
-    return Desk(store, market, AnthropicExtractor(key=""), tmp_path)
+    return Desk(store, market, Extractor(LLM(store, provider="gemini", key="")), tmp_path)
 
 
 def frames(response):

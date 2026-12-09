@@ -45,6 +45,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS price_cache (
                     ticker TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, payload TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS llm_cache (
+                    model TEXT NOT NULL, prompt_hash TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (model, prompt_hash)
+                );
                 CREATE TABLE IF NOT EXISTS forecast_events (
                     id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
                     previous_hash TEXT NOT NULL, event_hash TEXT UNIQUE NOT NULL
@@ -103,6 +107,16 @@ class Store:
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO price_cache VALUES (?, ?, ?)",
                        (ticker, now().isoformat(), json.dumps(closes)))
+
+    def cached_completion(self, model, prompt_hash):
+        with self.connect() as db:
+            row = db.execute("SELECT payload FROM llm_cache WHERE model = ? AND prompt_hash = ?",
+                             (model, prompt_hash)).fetchone()
+        return row["payload"] if row else None
+
+    def cache_completion(self, model, prompt_hash, payload):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO llm_cache VALUES (?, ?, ?)", (model, prompt_hash, payload))
 
     @staticmethod
     def append(db, kind, data):

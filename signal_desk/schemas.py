@@ -40,6 +40,10 @@ class Extraction(Frozen):
     evidence: Claim
 
 
+class Extractions(Frozen):
+    claims: list[Extraction] = Field(max_length=30)
+
+
 class Nudge(Frozen):
     points: float = Field(ge=-8, le=8)
     evidence: Claim

@@ -165,6 +165,13 @@ function renderEvent(frame) {
   const dataText = lines.find((line) => line.startsWith("data: "))?.slice(6);
   if (!stage || !dataText) return;
   const data = JSON.parse(dataText);
+  if (data.usage) {
+    const usage = data.usage;
+    const cost = usage.estimated_usd === null ? "cost unavailable" : "$" + usage.estimated_usd.toFixed(6) + " estimated";
+    $("#analysis-cost").hidden = false;
+    $("#analysis-cost").textContent = usage.input_tokens + " input + " + usage.output_tokens +
+      " output tokens · " + cost + " · " + usage.cache_hits + " cache hits";
+  }
   const line = node("li");
   line.append(node("strong", labels[stage] || stage), " — " + data.message);
   if (data.flags?.length) line.append(" " + data.flags.join(". ") + ".");
@@ -180,6 +187,7 @@ async function inject(event) {
   const submit = form.querySelector("button");
   submit.disabled = true;
   $("#trace").replaceChildren();
+  $("#analysis-cost").hidden = true;
   $("#comparison").replaceChildren();
   try {
     const response = await request("/api/inject", { method: "POST", body: new FormData(form) });

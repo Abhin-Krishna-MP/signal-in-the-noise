@@ -28,6 +28,10 @@ curl-cffi==0.17.1
     # via yfinance
 fastapi==0.166.0
     # via -r requirements.in
+google-auth==2.63.4
+    # via google-genai
+google-genai==3.8.0
+    # via -r requirements.in
 h11==0.16.0
     # via
     #   httpcore
@@ -70,6 +74,10 @@ pluggy==1.7.0
     # via pytest
 protobuf==7.37.0
     # via yfinance
+pyasn1==0.6.5
+    # via pyasn1-modules
+pyasn1-modules==0.4.2
+    # via google-auth
 pycparser==3.12
     # via cffi
 pydantic==2.14.4
@@ -96,6 +104,8 @@ soupsieve==4.1.4
     # via beautifulsoup4
 starlette==1.10.0
     # via fastapi
+tenacity==9.1.4
+    # via google-genai
 truststore==0.10.5
     # via
     #   httpcore2

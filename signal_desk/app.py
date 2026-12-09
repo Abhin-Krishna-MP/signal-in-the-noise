@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from urllib3.exceptions import HTTPError as URLFetchError
 
-from .ingest import AnthropicExtractor, BYTE_LIMIT, bse_announcements, cached_filings, download, scan
+from .ingest import BYTE_LIMIT, Extractor, bse_announcements, cached_filings, download, scan
+from .llm import AnalysisUsage, LLM, LLMUnavailable, track_usage
 from .market import BENCHMARK, INDIA, UNIVERSE, Market, cache_ttl, common_prices, portfolio_reference
 from .portfolio import optimize
 from .quant import HORIZON, backtest, estimate
@@ -145,7 +146,7 @@ def create_app(desk=None):
         store = Store(os.getenv("SIGNAL_DB", ".runtime/desk.sqlite3"))
         market = Market(store, os.getenv("SIGNAL_PRICE_SNAPSHOTS", "data/prices"),
                         offline=os.getenv("SIGNAL_OFFLINE") == "1")
-        desk = Desk(store, market, AnthropicExtractor(), os.getenv("SIGNAL_FILINGS_DIR", "data/filings"))
+        desk = Desk(store, market, Extractor(LLM(store)), os.getenv("SIGNAL_FILINGS_DIR", "data/filings"))
 
     app = FastAPI(title="Signal in the Noise")
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -223,6 +224,7 @@ def create_app(desk=None):
     def inject(source: str = Form(..., min_length=1, max_length=160), text: str = Form(""),
                url: str = Form(""), pdf: UploadFile | None = File(None)):
         def trace():
+            usage = AnalysisUsage()
             try:
                 if sum([bool(text.strip()), bool(url.strip()), pdf is not None]) != 1 or not source.strip():
                     raise ValueError("Provide a claimed source and exactly one text, HTTPS URL, or PDF")
@@ -237,8 +239,15 @@ def create_app(desk=None):
                 yield event("scan", message="Hidden-text scan complete.", flags=flags)
                 document = desk.store.put_document(source.strip(), origin, cleaned)
                 yield event("tiering", message=f"Tier {document.tier}", doc_id=document.id)
-                candidates, dropped, summary = desk.extractor.extract(document)
-                yield event("extraction", message=summary, candidates=len(candidates) + dropped)
+                unavailable = False
+                try:
+                    with track_usage(usage):
+                        candidates, dropped, summary = desk.extractor.extract(document)
+                except LLMUnavailable as exc:
+                    unavailable = True
+                    candidates, dropped, summary = [], 0, f"{exc} Item excluded."
+                yield event("extraction", message=summary, candidates=len(candidates) + dropped,
+                            usage=usage.payload(), unavailable=unavailable)
                 verified = [row for row in candidates if row.ticker in UNIVERSE and row.evidence.doc_id == document.id
                             and not any(char.isnumeric() for char in row.evidence.claim)
                             and desk.store.verify(row.evidence)]
@@ -246,10 +255,11 @@ def create_app(desk=None):
                 yield event("verification", message=f"{len(verified)}/{total} verified, {total - len(verified)} dropped",
                             claims=[claim.evidence.model_dump(mode="json") for claim in verified])
                 desk.refresh()
-                eligible = document.tier <= 2 and not flags
+                eligible = document.tier <= 2 and not flags and not unavailable
                 before, after, fresh = desk.apply(document, verified, eligible)
                 message = ("Previously processed evidence." if not fresh else
                            "Forecasts recalculated within the nudge cap." if eligible else
+                           "LLM unavailable. Item excluded from forecasts." if unavailable else
                            "Evidence recorded. Forecast adjustments require a recognized source and a clean scan.")
                 yield event("forecast", message=message, before=before["forecasts"], after=after["forecasts"])
                 yield event("portfolio", message="Paper allocation recalculated.", before=before["portfolio"],
