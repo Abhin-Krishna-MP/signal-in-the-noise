@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 DISCLOSURE = "Educational research, not investment advice. No returns are promised."
 
@@ -34,10 +34,20 @@ class Claim(Frozen):
         return self
 
 
+MarketEvent = Literal["fraud", "probe", "default", "resignation", "raid", "downgrade"]
+
+
 class Extraction(Frozen):
     ticker: str
     direction: Literal["positive", "negative", "neutral"]
     evidence: Claim
+    event_kind: MarketEvent | None = None
+    event_date: date | None = None
+    event_reference: str | None = Field(default=None, min_length=3, max_length=60)
+
+
+class JudgeDecisions(Frozen):
+    allowed: list[StrictBool] = Field(max_length=15)
 
 
 class Extractions(Frozen):

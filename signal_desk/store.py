@@ -6,13 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .provenance import tier_for
 from .schemas import Claim, Evidence, Forecast
-
-EXCHANGES = {"nseindia.com", "bseindia.com", "rbi.org.in", "sebi.gov.in"}
-MEDIA = {"reuters.com", "moneycontrol.com", "economictimes.indiatimes.com", "livemint.com"}
-COMPANIES = {"ril.com", "tcs.com", "infosys.com", "hdfcbank.com", "icicibank.com",
-             "axisbank.com", "itcportal.com", "hul.co.in", "tatasteel.com", "jswsteel.in",
-             "sunpharma.com", "cipla.com", "marutisuzuki.com", "eichermotocorp.com", "drreddys.com"}
 
 
 def now():
@@ -21,13 +16,6 @@ def now():
 
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def tier_for(domain):
-    domain = (domain or "").lower().rstrip(".").removeprefix("www.")
-    if domain in EXCHANGES | COMPANIES or domain in {"archives.nseindia.com", "nsearchives.nseindia.com", "api.bseindia.com"}:
-        return 1
-    return 2 if domain in MEDIA else 3
 
 
 class Store:
@@ -44,6 +32,16 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS price_cache (
                     ticker TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS claim_observations (
+                    doc_id TEXT NOT NULL, ticker TEXT NOT NULL, kind TEXT NOT NULL,
+                    direction TEXT NOT NULL, event_date TEXT, event_reference TEXT, publisher TEXT,
+                    tier INTEGER NOT NULL, fingerprint TEXT NOT NULL, observed_at TEXT NOT NULL,
+                    PRIMARY KEY (doc_id, ticker, kind)
+                );
+                CREATE INDEX IF NOT EXISTS observations_recent ON claim_observations(ticker, observed_at);
+                CREATE TABLE IF NOT EXISTS applied_market_events (
+                    event_key TEXT PRIMARY KEY
                 );
                 CREATE TABLE IF NOT EXISTS llm_cache (
                     model TEXT NOT NULL, prompt_hash TEXT NOT NULL, payload TEXT NOT NULL,
@@ -76,7 +74,9 @@ class Store:
             db.close()
 
     def put_document(self, source, url, text):
-        domain = urlsplit(url).hostname if url else None
+        parsed = urlsplit(url) if url else None
+        domain = (parsed.hostname if parsed and parsed.scheme == "https" and parsed.username is None
+                  and parsed.password is None and parsed.port in (None, 443) else None)
         content_hash = digest(text)
         key = digest(json.dumps([url, content_hash]))
         with self.connect() as db:
@@ -89,7 +89,7 @@ class Store:
             row = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
         if row:
             return Evidence(id=row["id"], source=row["source"], url=row["url"], domain=row["domain"],
-                            tier=row["tier"], fetched_at=row["fetched_at"], text=row["full_text"],
+                            tier=tier_for(row["domain"]), fetched_at=row["fetched_at"], text=row["full_text"],
                             content_hash=row["content_hash"])
 
     def verify(self, claim: Claim):

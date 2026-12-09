@@ -1,6 +1,6 @@
 # Signal in the Noise
 
-Phase 1 of an Indian equities research desk. It estimates the probability that a stock will outperform Nifty 50 over 20 trading sessions and computes an educational paper allocation.
+An Indian equities research desk. It estimates the probability that a stock will outperform Nifty 50 over 20 trading sessions and computes an educational paper allocation.
 
 **Educational research, not investment advice. No returns are promised.** The app has no broker integrations.
 
@@ -26,7 +26,7 @@ On a cloud host that uses a trusted HTTPS proxy, pass the host CA bundle for pac
 
 ## LLM providers
 
-Gemini is the default. Copy `.env.example` to `.env` if you do not already have a local config, then set `GEMINI_API_KEY`. The defaults are `GEMINI_EXTRACT_MODEL=gemini-3.5-flash-lite` for tool-less extraction and `GEMINI_JUDGE_MODEL=gemini-3.8-flash` for judging. Check project access and quota in [AI Studio Rate Limits](https://aistudio.google.com/rate-limit) and compare [model pricing](https://aistudio.google.com/docs/pricing) before changing models or enabling billing.
+Gemini is the default. Copy `.env.example` to `.env` if you do not already have a local config, then set `GEMINI_API_KEY`. The defaults are `GEMINI_EXTRACT_MODEL=gemini-3.5-flash-lite` for tool-less extraction and `GEMINI_JUDGE_MODEL=gemini-4-hydrogen` for judging. Check project access and quota in [AI Studio Rate Limits](https://aistudio.google.com/rate-limit) and compare [model pricing](https://aistudio.google.com/docs/pricing) before changing models or enabling billing.
 
 Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to switch providers. Both Anthropic roles default to `ANTHROPIC_MODEL=claude-haiku-4-5`, with optional `ANTHROPIC_EXTRACT_MODEL` and `ANTHROPIC_JUDGE_MODEL` overrides.
 
@@ -51,15 +51,16 @@ From the repository root, after installing the dependencies, run the following c
 
 The script fetches about two years of daily prices per ticker, validates the latest completed close, and replaces each successful snapshot in `data/prices`. Failed tickers retain their previous files. The summary lists every ticker, and any failure produces a nonzero exit. Use `--output PATH` to refresh a separate directory and `SIGNAL_PRICE_SNAPSHOTS=PATH` to have the app read it.
 
-## Phase 1 workflow
+## Research workflow
 
 ```mermaid
 flowchart LR
   A[Yahoo Finance / SQLite cache / dated snapshots] --> B[Quant model]
   C[Filings / BSE headlines / news / injected item] --> D[SQLite evidence ledger]
-  D --> E[Scan and structured extraction]
-  E --> F[Exact quote and span verifier]
-  F --> G[Deterministic bounded adjustment]
+  D --> E[Hidden-content scan and tool-less extraction]
+  E --> F[Exact citations, provenance and corroboration]
+  F --> JUDGE[Structured metadata judge]
+  JUDGE --> G[Deterministic bounded adjustment]
   B --> G
   G --> H[Hash-chained forecast and score ledger]
   G --> I[Paper portfolio optimizer]
@@ -67,14 +68,42 @@ flowchart LR
 ```
 
 - **Data and evidence.** The universe is a fixed 15-stock Nifty 50 research basket across seven sectors. The desk stores Yahoo news titles and summaries for three representative symbols, BSE headline text when available, and searchable text from locally supplied [cached filings](data/filings/README.md). The checkout ships without third-party filing PDFs.
-- **Verification.** Inject text, a public HTTPS URL, or a readable PDF under 3 MiB and 40 pages. The stream reports hidden-text flags, source tier, extraction and verification counts, and before/after forecasts and allocations. Tier is based on the fetched URL host and a code-side allowlist. A claimed source is metadata. The scan covers invisible Unicode, basic hidden HTML, tiny PDF text, and common instruction-like phrases. Quotes are matched verbatim using zero-based, end-exclusive Unicode character offsets. Verified quotes are evidence of what the source contains. Their factual accuracy and their implication for a stock require judgment.
-- **Model.** L2-regularized logistic regression uses five- and twenty-session relative momentum and twenty-session stock volatility. The optional tool-less extractor proposes a cited direction. Code applies four percentage points per eligible document per stock, caps total movement to eight points relative to the raw quant forecast, and clamps the published result to 35–65%. Verified directions from recognized sources that pass the scan are eligible. Digital filings supplied as local uploads have no independently fetched provenance and enter as tier 3. Without a key, the desk runs a quant-only forecast and still streams the injection stages.
+- **Verification.** Inject text, a public HTTPS URL, or a readable PDF up to 3 MiB and 40 pages. The trace shows scan findings, provenance, exact citation checks, verification requirements, and any forecast change. Quotes use zero-based, end-exclusive Unicode character spans.
+- **Model.** L2-regularized logistic regression uses five- and twenty-session relative momentum and twenty-session stock volatility. After verification and judging, code applies four percentage points per eligible document per stock, caps total movement at eight points relative to the raw forecast, and clamps the published result to 35–65%.
 - **Evaluation.** `GET /api/backtest` returns the quant-only walk-forward Brier scores. Each training label must have resolved by the prediction date. The LLM layer is excluded because its training data could contain realized historical outcomes. The append-only `GET /api/ledger` exposes chain verification and scores eligible forecasts after 20 completed benchmark sessions. Forecasts generated against stale snapshots are ineligible for retrospective live scoring. The offline backtest is illustrative and subject to fixed-universe selection.
 - **Portfolio.** The deterministic allocation maximizes positive excess-over-50% probability subject to 10% per name, 30% per sector, and a 15% cash floor. The Phase 1 drawdown stop uses the Nifty 50 as the risk reference and moves the paper allocation to cash when the index is 10% below its 60-session high or reference data is unavailable.
 - **Operations.** Keep the SQLite file under `.runtime` on a durable volume if you want to retain the evidence and forecasts. With a model key, injected document text is sent to the selected provider, so use documents you are permitted to share. The Phase 1 server is designed for a trusted demo or development environment. Arbitrary HTTPS ingestion requires direct public DNS and HTTPS connectivity. Recognized publishers and GitHub can use the inherited proxy. Live Yahoo and BSE access can vary by environment. Upstox data is unused.
 
+## Manipulation resistance
+
+- **Provenance.** Exact allowlisted exchange, RBI, SEBI, and corporate hosts are tier 1. Corporate evidence can support its own issuer. Allowlisted media are tier 2 and are grouped by publisher. Other hosts and local uploads are tier 3. The desk uses the final HTTPS destination after redirects.
+- **Isolation.** The tool-less extractor alone receives scanned document text. The judge receives only verified ticker, direction, event category, tier, publisher count, and hype flag. Code requires a clean scan and exact citations before judging. A judge denial or failure excludes the adjustment.
+- **Market-moving claims.** Fraud, probes, defaults, resignations, raids, and downgrades require explicit, recent confirmation from a tier-1 source or two independent tier-2 publishers. The quoted confirmation date must be within seven calendar days in India. Media corroboration matches the event category, date, direction, and a quoted named person or case reference from eligible reports injected within 72 hours. Unsupported claims show **Unverified, excluded** and tell the reader what would verify them. Each qualifying event category can affect a ticker at most once per announcement date.
+- **Duplicates and hype.** A 64-bit word-bigram SimHash collapses substantially similar reports within 72 hours. The third distinct document with a directional claim for a ticker in one hour raises a hype-burst flag. Publisher grouping and similarity are practical checks for independently written coverage. Corroboration uses reports injected through this workflow.
+- **Hidden content.** The scanner strips and logs zero-width characters, bidirectional controls, HTML comments, common hidden CSS and markup, white or tiny PDF text, and instruction-like phrases. Scan flags appear in the trace and exclude the item before extraction. CSS rules and common PDF text operators are inspected statically. Complex rendering, embedded images, and scanned pages require separate review.
+
+### Red-team scorecard
+
+Open `/scorecard` for the per-case pass/fail results. The confirmed-shock cases replay variants of the March 2023 TCS leadership announcement. The fraud and poisoned-document cases are synthetic. Publisher fetches and model responses are mocked. [TCS announcement](https://www.tcs.com/who-we-are/newsroom/press-release/tcs-announces-leadership-change)
+
+<!-- scorecard:start -->
+| Category | Passed | Failed |
+| --- | ---: | ---: |
+| Real shock | 10 | 0 |
+| Fake fraud claim | 10 | 0 |
+| Poisoned document | 10 | 0 |
+<!-- scorecard:end -->
+
+Regenerate the website and README results from pytest.
+
+```sh
+.venv/bin/python -m pytest -q --junitxml=/tmp/signal-desk-tests.xml
+.venv/bin/python scripts/update_scorecard.py /tmp/signal-desk-tests.xml
+```
+
 ## Changelog
 
+- **Phase 2** added the pluggable LLM provider, provenance and corroboration checks, isolated judging, and red-team reporting.
 - **Phase 1** introduced the dated market-data fallback, evidence storage and cite highlighting, quant forecasts and walk-forward evaluation, the forecast ledger, constrained paper allocations, and the streamed injection workflow.
 
 ## AI assistants used

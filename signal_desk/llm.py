@@ -17,7 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 LOG = logging.getLogger(__name__)
 GEMINI_EXTRACT = "gemini-3.5-flash-lite"
-GEMINI_JUDGE = "gemini-3.8-flash"
+GEMINI_JUDGE = "gemini-4-hydrogen"
 Role = Literal["extract", "judge"]
 Result = TypeVar("Result", bound=BaseModel)
 
@@ -39,7 +39,10 @@ class AnalysisUsage:
         self.output_tokens += output_tokens or 0
         rates = {
             GEMINI_EXTRACT: (.30, 2.50),
-            GEMINI_JUDGE: (.75, 3.75) if date.today().year < 2027 else (1.50, 7.50),
+            GEMINI_JUDGE: (1.50, 7.50),
+            "gemini-3.8-flash": (.75, 3.75) if date.today().year < 2027 else (1.50, 7.50),
+            "gemini-4-neon": (3.0, 15.0),
+            "gemini-4-carbon": (4.0, 20.0),
             "gemini-4-argon": (4.0, 20.0),
             "claude-haiku-4-5": (1.0, 5.0),
             "claude-haiku-4-5-20251001": (1.0, 5.0),

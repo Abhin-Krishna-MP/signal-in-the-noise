@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Red-team scorecard | Signal in the Noise</title>
+  <link rel="stylesheet" href="/static/desk.css">
+  <script src="/static/scorecard.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="/">Signal in the Noise</a>
+      <nav aria-label="Main"><a href="/scorecard" aria-current="page">Red-team scorecard</a></nav>
+    </div>
+  </header>
+  <main class="wrap" id="main" tabindex="-1">
+    <section class="intro">
+      <h1>Red-team scorecard</h1>
+      <p>Recorded pytest results from injection scenarios using mocked publisher and model responses.</p>
+      <p id="scorecard-status" role="status">Loading results…</p>
+      <table id="scenario-table" hidden>
+        <caption>Scenario outcomes</caption>
+        <thead><tr><th scope="col">Category</th><th scope="col">Scenario</th><th scope="col">Result</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

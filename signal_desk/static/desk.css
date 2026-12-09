@@ -5,6 +5,7 @@
   --ink: #1c2825;
   --muted: #50625a;
   --line: #d7dfd9;
+  --control-line: #6b7f75;
   --accent: #00634b;
   --button: #fff;
   --mark: #ffe696;
@@ -17,6 +18,7 @@
   --ink: #eef7f1;
   --muted: #aec3b8;
   --line: #394d44;
+  --control-line: #81968d;
   --accent: #83debc;
   --button: #14231b;
   --mark: #ffd46c;
@@ -44,9 +46,14 @@ h2 { font-size: 1.5rem; margin-bottom: .8rem; }
 .card dd { margin: 0; }
 .probability { font-size: 2rem; color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 label { display: block; margin-bottom: .7rem; font-weight: 650; }
-input, select, textarea, button { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--line); border-radius: 6px; padding: .4rem .6rem; }
+input, select, textarea, button { font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--control-line); border-radius: 6px; padding: .4rem .6rem; }
 input, select, textarea { display: block; width: 100%; margin-top: .25rem; }
 button, summary { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.skip-link { position: absolute; z-index: 1; inset-block-start: .5rem; inset-inline-start: 1rem;
+  padding: .5rem .75rem; background: var(--panel); }
+.skip-link:not(:focus) { clip-path: inset(50%); }
+td, th { overflow-wrap: anywhere; }
 button:disabled { cursor: wait; opacity: .65; }
 .primary { color: var(--button); background: var(--accent); border-color: var(--accent); font-weight: 650; }
 #inject { max-width: 42rem; }

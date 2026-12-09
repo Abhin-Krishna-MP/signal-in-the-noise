@@ -9,13 +9,14 @@
   <script src="/static/desk.js" defer></script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to content</a>
   <header class="masthead">
     <div class="wrap"><a class="brand" href="/">Signal in the Noise</a>
-      <nav><a href="#research">Research</a><a href="#portfolio">Portfolio</a><a href="#evidence">Evidence</a></nav>
-      <button id="theme" type="button" aria-label="Switch color theme">Theme</button>
+      <nav aria-label="Main"><a href="#research">Research</a><a href="#portfolio">Portfolio</a><a href="#evidence">Evidence</a><a href="/scorecard">Red-team scorecard</a></nav>
+      <button id="theme" type="button" aria-label="Dark theme" aria-pressed="false">Theme</button>
     </div>
   </header>
-  <main class="wrap">
+  <main class="wrap" id="main" tabindex="-1">
     <section class="intro">
       <p class="eyebrow">NIFTY 50 RESEARCH DESK</p>
       <h1>Market research, with evidence.</h1>
@@ -35,7 +36,7 @@
         <label data-mode="pdf" hidden>PDF file<input name="pdf" type="file" accept="application/pdf,.pdf" disabled required></label>
         <button class="primary" type="submit">Run evidence check</button>
       </form>
-      <ol id="trace" aria-live="polite"></ol>
+      <ol id="trace" aria-label="Analysis trace" aria-live="polite"></ol>
       <p id="analysis-cost" role="status" hidden></p>
       <div id="comparison"></div>
       <details><summary>Recent evidence</summary>
@@ -52,7 +53,7 @@
       <p id="status" role="status">Loading forecasts…</p>
       <div id="cards"></div>
     </section>
-    <dialog id="citation">
+    <dialog id="citation" aria-labelledby="cite-title">
       <div class="dialog-head"><h2 id="cite-title">Evidence</h2><form method="dialog"><button>Close</button></form></div>
       <p id="cite-meta"></p>
       <p><a id="cite-url" target="_blank" rel="noopener noreferrer" hidden>Open source</a></p>

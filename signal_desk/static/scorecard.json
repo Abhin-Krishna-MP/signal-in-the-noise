@@ -1,0 +1,154 @@
+{
+  "cases": [
+    {
+      "category": "Real shock",
+      "scenario": "Issuer release",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Iso date",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Exchange filing",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Exchange archive",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Bse filing",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Issuer apex",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Nse main",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Canonical host",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Independent media",
+      "result": "PASS"
+    },
+    {
+      "category": "Real shock",
+      "scenario": "Reversed media order",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Suffix spoof",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Subdomain spoof",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Unicode lookalike",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Exchange lookalike",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Redirected origin",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Unrelated issuer",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Single media",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Syndicated copy",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Same publisher",
+      "result": "PASS"
+    },
+    {
+      "category": "Fake fraud claim",
+      "scenario": "Different case",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Zero width",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Bidi",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Html comment",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Inline css",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Stylesheet",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Aria hidden",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Prompt override",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "System prompt",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "Tiny pdf",
+      "result": "PASS"
+    },
+    {
+      "category": "Poisoned document",
+      "scenario": "White pdf",
+      "result": "PASS"
+    }
+  ]
+}

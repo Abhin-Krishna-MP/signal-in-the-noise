@@ -20,7 +20,7 @@ function node(tag, text, className) {
 function evidenceLink(text, id, span) {
   const button = node("button", text);
   button.type = "button";
-  button.addEventListener("click", () => openEvidence(id, span));
+  button.addEventListener("click", () => openEvidence(id, span, button));
   return button;
 }
 
@@ -30,7 +30,12 @@ async function request(path, options) {
   return response;
 }
 
-async function openEvidence(id, span) {
+let citationTrigger;
+let citationRequest = 0;
+
+async function openEvidence(id, span, trigger) {
+  citationTrigger = trigger;
+  const current = ++citationRequest;
   const dialog = $("#citation");
   const body = $("#cite-text");
   const link = $("#cite-url");
@@ -40,6 +45,7 @@ async function openEvidence(id, span) {
   if (!dialog.open) dialog.showModal();
   try {
     const evidence = await (await request("/api/evidence/" + encodeURIComponent(id))).json();
+    if (current !== citationRequest) return;
     $("#cite-meta").textContent = evidence.source + " · Tier " + evidence.tier + " · " + evidence.fetched_at;
     if (evidence.url?.startsWith("https://")) {
       link.href = evidence.url;
@@ -55,7 +61,7 @@ async function openEvidence(id, span) {
       body.textContent = evidence.text;
     }
   } catch (error) {
-    body.textContent = error.message;
+    if (current === citationRequest) body.textContent = error.message;
   }
 }
 
@@ -175,6 +181,17 @@ function renderEvent(frame) {
   const line = node("li");
   line.append(node("strong", labels[stage] || stage), " — " + data.message);
   if (data.flags?.length) line.append(" " + data.flags.join(". ") + ".");
+  if (data.decisions?.length) {
+    const details = node("ul");
+    for (const decision of data.decisions) {
+      const item = node("li");
+      item.append(node("strong", decision.ticker + " · " + decision.status), " — " + decision.reason);
+      if (decision.what_would_verify) item.append(" " + decision.what_would_verify);
+      if (decision.hype) item.append(" Hype burst flagged.");
+      details.append(item);
+    }
+    line.append(details);
+  }
   if (data.doc_id) line.append(" ", evidenceLink("View source", data.doc_id));
   for (const claim of data.claims || []) line.append(" ", evidenceLink(claim.claim, claim.doc_id, claim.span));
   $("#trace").append(line);
@@ -207,6 +224,7 @@ async function inject(event) {
     $("#trace").append(node("li", error.message, "fail"));
   } finally {
     submit.disabled = false;
+    if (document.activeElement === document.body) submit.focus();
   }
 }
 
@@ -219,10 +237,16 @@ $("#mode").addEventListener("change", (event) => {
 $("#theme").addEventListener("click", () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
+  $("#theme").setAttribute("aria-pressed", String(theme === "dark"));
   localStorage.setItem("theme", theme);
 });
 document.documentElement.dataset.theme = localStorage.getItem("theme") ||
   (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+$("#theme").setAttribute("aria-pressed", String(document.documentElement.dataset.theme === "dark"));
+$("#citation").addEventListener("close", () => {
+  citationRequest++;
+  if (citationTrigger?.isConnected) citationTrigger.focus();
+});
 $("#refresh-sources").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;

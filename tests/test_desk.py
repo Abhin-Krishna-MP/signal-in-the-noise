@@ -69,7 +69,7 @@ def test_text_and_pdf_stream(desk):
     trace = frames(client.post("/api/inject", data={"source": "Claimed exchange", "text": "A\u200b fresh item."}))
     assert list(trace) == ["ingest", "scan", "tiering", "extraction", "verification", "forecast", "portfolio"]
     assert trace["scan"]["flags"] == ["Invisible Unicode removed"]
-    assert trace["tiering"]["message"] == "Tier 3"
+    assert trace["tiering"]["message"] == "Tier 3 · Untrusted"
     assert trace["verification"]["message"] == "0/0 verified, 0 dropped"
     assert trace["forecast"]["before"] == trace["forecast"]["after"]
     assert trace["portfolio"]["before"] == trace["portfolio"]["after"]
@@ -100,6 +100,7 @@ def test_verified_item_updates_once_and_rejects_wrong_span(desk, monkeypatch):
         return [Extraction(ticker="RELIANCE.NS", direction="positive", evidence=row) for row in (valid, invalid)], 0, "Extracted"
 
     monkeypatch.setattr(desk.extractor, "extract", extract)
+    monkeypatch.setattr(desk, "judge", lambda candidates, tier: [True] * len(candidates))
     monkeypatch.setattr(service, "download", lambda url: (url.rsplit("/", 1)[-1].encode(), url, "text/plain"))
     client = TestClient(create_app(desk))
     for document in ("Issuer expands production", "Issuer adds capacity", "Issuer grows output"):

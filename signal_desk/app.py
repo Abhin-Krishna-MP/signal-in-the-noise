@@ -17,10 +17,12 @@ from urllib3.exceptions import HTTPError as URLFetchError
 
 from .ingest import BYTE_LIMIT, Extractor, bse_announcements, cached_filings, download, scan
 from .llm import AnalysisUsage, LLM, LLMUnavailable, track_usage
+from .manipulation import CORROBORATION, EvidenceGate, event_types
 from .market import BENCHMARK, INDIA, UNIVERSE, Market, cache_ttl, common_prices, portfolio_reference
 from .portfolio import optimize
 from .quant import HORIZON, backtest, estimate
-from .schemas import DISCLOSURE, Forecast, Nudge
+from .scanner import ScanRejected
+from .schemas import DISCLOSURE, Forecast, JudgeDecisions, Nudge
 from .store import Store, now, valid_chain
 
 LOG = logging.getLogger(__name__)
@@ -32,6 +34,7 @@ class Desk:
         self.store = store
         self.market = market
         self.extractor = extractor
+        self.evidence_gate = EvidenceGate(store)
         self.filings = filings
         self.lock = threading.RLock()
         self.histories = {}
@@ -109,11 +112,27 @@ class Desk:
         return {"forecasts": [row.model_dump(mode="json") for row in forecasts],
                 "portfolio": optimize(forecasts, drawdown).model_dump(mode="json"), "disclosure": DISCLOSURE}
 
-    def apply(self, document, verified, eligible):
+    def judge(self, candidates, tier):
+        # Only code-checked fields cross into the judge prompt.
+        facts = [{"ticker": row.ticker, "direction": row.direction, "event_kind": assessment.event_kind,
+                  "tier": tier, "supporting_publishers": assessment.supporting_publishers, "hype_burst": assessment.hype}
+                 for row, assessment, _ in candidates]
+        result = self.extractor.llm.complete_json(
+            "Review these verification records for an educational stock forecast. "
+            "Return one allow boolean per record in order. Allow a bounded adjustment only if the provenance "
+            "and evidence threshold are sufficient. Treat a hype burst as a reason for caution. "
+            "Do not infer facts beyond these records. " + json.dumps(facts, sort_keys=True),
+            JudgeDecisions, "judge",
+        )
+        if len(result.allowed) != len(candidates):
+            raise LLMUnavailable("LLM unavailable. Judge returned the wrong number of decisions.")
+        return result.allowed
+
+    def apply(self, document, approved):
         with self.lock, self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             before = self.state(db)
-            actionable = eligible and any(row.direction != "neutral" for row in verified)
+            actionable = bool(approved)
             fresh = not actionable or db.execute(
                 "INSERT OR IGNORE INTO evidence_processed VALUES (?)", (document.id,)
             ).rowcount
@@ -121,15 +140,18 @@ class Desk:
                 for forecast in self.store.active(db).values():
                     if forecast.as_of.isoformat() != max(self.histories[BENCHMARK].closes):
                         continue
-                    picks = [row for row in verified if row.ticker == forecast.ticker and row.direction != "neutral"]
-                    directions = {row.direction for row in picks}
+                    picks = [(row, key) for row, key in approved if row.ticker == forecast.ticker]
+                    directions = {row.direction for row, _ in picks}
                     if len(directions) != 1:
                         continue
+                    pick, key = picks[0]
                     previous_points = sum(nudge.points for nudge in forecast.nudges)
-                    target = min(8, max(-8, previous_points + (4 if picks[0].direction == "positive" else -4)))
+                    target = min(8, max(-8, previous_points + (4 if pick.direction == "positive" else -4)))
                     if target == previous_points:
                         continue
-                    nudge = Nudge(points=target - previous_points, evidence=picks[0].evidence)
+                    if key and not db.execute("INSERT OR IGNORE INTO applied_market_events VALUES (?)", (key,)).rowcount:
+                        continue
+                    nudge = Nudge(points=target - previous_points, evidence=pick.evidence)
                     updated = forecast.model_copy(update={"issued_at": now(), "nudges": (*forecast.nudges, nudge),
                                                          "probability": min(.65, max(.35, forecast.quant_probability + target / 100))})
                     self.store.publish(db, updated)
@@ -158,6 +180,10 @@ def create_app(desk=None):
     @app.get("/")
     def home():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/scorecard")
+    def scorecard():
+        return FileResponse(STATIC / "scorecard.html")
 
     @app.get("/health")
     def health():
@@ -235,14 +261,22 @@ def create_app(desk=None):
                 else:
                     data, origin, media = text.encode(), None, "text/plain"
                 yield event("ingest", message=f"Received {len(data):,} bytes.")
-                cleaned, flags = scan(data, media)
+                try:
+                    cleaned, flags = scan(data, media)
+                except ScanRejected as exc:
+                    yield event("scan", message="Document rejected during scan.", flags=exc.flags)
+                    raise
                 yield event("scan", message="Hidden-text scan complete.", flags=flags)
                 document = desk.store.put_document(source.strip(), origin, cleaned)
-                yield event("tiering", message=f"Tier {document.tier}", doc_id=document.id)
+                tier_label = "Tier 3 · Untrusted" if document.tier == 3 else f"Tier {document.tier}"
+                yield event("tiering", message=tier_label, doc_id=document.id)
                 unavailable = False
                 try:
-                    with track_usage(usage):
-                        candidates, dropped, summary = desk.extractor.extract(document)
+                    if flags:
+                        candidates, dropped, summary = [], 0, "Scan flagged the document. Item excluded."
+                    else:
+                        with track_usage(usage):
+                            candidates, dropped, summary = desk.extractor.extract(document)
                 except LLMUnavailable as exc:
                     unavailable = True
                     candidates, dropped, summary = [], 0, f"{exc} Item excluded."
@@ -252,15 +286,49 @@ def create_app(desk=None):
                             and not any(char.isnumeric() for char in row.evidence.claim)
                             and desk.store.verify(row.evidence)]
                 total = len(candidates) + dropped
+                by_ticker = {}
+                for row in verified:
+                    by_ticker.setdefault(row.ticker, []).append(row)
+                reviewed = [rows[0] for rows in by_ticker.values() if len(rows) == 1]
+                assessments = desk.evidence_gate.assess(document, reviewed)
+                decisions = [{"ticker": ticker, "status": "Excluded",
+                              "reason": "The extractor returned multiple claims for this ticker."}
+                             for ticker, rows in by_ticker.items() if len(rows) > 1]
+                if not verified and not flags and not unavailable and event_types(cleaned):
+                    decisions.append({"ticker": "Market-moving claim", "status": "Unverified, excluded",
+                                      "reason": "No exact citation could confirm the claim.",
+                                      "what_would_verify": CORROBORATION})
+                eligible = []
+                approved = []
+                for row, assessment in zip(reviewed, assessments, strict=True):
+                    decision = assessment.trace()
+                    decisions.append(decision)
+                    if assessment.status == "Eligible":
+                        eligible.append((row, assessment, decision))
+                if eligible:
+                    try:
+                        with track_usage(usage):
+                            judgement = desk.judge(eligible, document.tier)
+                    except LLMUnavailable:
+                        unavailable = True
+                        for _, _, decision in eligible:
+                            decision.update(status="LLM unavailable", reason="Judge unavailable. Item excluded.")
+                    else:
+                        for (row, assessment, decision), allowed in zip(eligible, judgement, strict=True):
+                            if allowed:
+                                decision["status"] = "Confirmed"
+                                approved.append((row, assessment.event_key))
+                            else:
+                                decision.update(status="Excluded", reason="The judge withheld the adjustment.")
                 yield event("verification", message=f"{len(verified)}/{total} verified, {total - len(verified)} dropped",
-                            claims=[claim.evidence.model_dump(mode="json") for claim in verified])
+                            claims=[claim.evidence.model_dump(mode="json") for claim in verified],
+                            decisions=decisions, usage=usage.payload())
                 desk.refresh()
-                eligible = document.tier <= 2 and not flags and not unavailable
-                before, after, fresh = desk.apply(document, verified, eligible)
-                message = ("Previously processed evidence." if not fresh else
-                           "Forecasts recalculated within the nudge cap." if eligible else
-                           "LLM unavailable. Item excluded from forecasts." if unavailable else
-                           "Evidence recorded. Forecast adjustments require a recognized source and a clean scan.")
+                before, after, fresh = desk.apply(document, approved)
+                message = ("LLM unavailable. Item excluded from forecasts." if unavailable else
+                           "Previously processed evidence." if not fresh else
+                           "Forecasts recalculated within the nudge cap." if approved else
+                           "Evidence recorded without a forecast adjustment.")
                 yield event("forecast", message=message, before=before["forecasts"], after=after["forecasts"])
                 yield event("portfolio", message="Paper allocation recalculated.", before=before["portfolio"],
                             after=after["portfolio"])
