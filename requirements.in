@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+yfinance
+numpy
+pypdf
+python-multipart
+python-dotenv
+httpx
+pytest
+httpx2

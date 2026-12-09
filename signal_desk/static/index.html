@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Signal in the Noise</title>
+  <link rel="stylesheet" href="/static/desk.css">
+  <script src="/static/desk.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="wrap"><a class="brand" href="/">Signal in the Noise</a>
+      <nav><a href="#research">Research</a><a href="#portfolio">Portfolio</a><a href="#evidence">Evidence</a></nav>
+      <button id="theme" type="button" aria-label="Switch color theme">Theme</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro">
+      <p class="eyebrow">NIFTY 50 RESEARCH DESK</p>
+      <h1>Market research, with evidence.</h1>
+      <p>Explore 20-session forecasts and a rules-based paper portfolio.</p>
+      <p class="disclosure">Educational research, not investment advice. No returns are promised.</p>
+    </section>
+    <section class="panel" id="evidence">
+      <h2>Inject an item</h2>
+      <form id="inject">
+        <label>Claimed source<input name="source" required maxlength="160" placeholder="Issuer, publisher, or author"></label>
+        <label>Input type<select id="mode"><option value="text">Text</option><option value="url">HTTPS URL</option><option value="pdf">PDF</option></select></label>
+        <label data-mode="text">Item text<textarea name="text" rows="4" maxlength="250000" required></textarea></label>
+        <label data-mode="url" hidden>Public HTTPS URL<input name="url" type="url" disabled required></label>
+        <label data-mode="pdf" hidden>PDF file<input name="pdf" type="file" accept="application/pdf,.pdf" disabled required></label>
+        <button class="primary" type="submit">Run evidence check</button>
+      </form>
+      <ol id="trace" aria-live="polite"></ol>
+      <div id="comparison"></div>
+      <details><summary>Recent evidence</summary>
+        <button id="refresh-sources" type="button">Refresh news and announcements</button>
+        <p id="source-status" role="status"></p><ul id="documents"></ul>
+      </details>
+    </section>
+    <section id="portfolio">
+      <h2>Paper portfolio</h2>
+      <div class="panel" id="allocation" aria-live="polite">Loading allocation…</div>
+    </section>
+    <section id="research">
+      <h2>Stock research</h2>
+      <p id="status" role="status">Loading forecasts…</p>
+      <div id="cards"></div>
+    </section>
+    <dialog id="citation">
+      <div class="dialog-head"><h2 id="cite-title">Evidence</h2><form method="dialog"><button>Close</button></form></div>
+      <p id="cite-meta"></p>
+      <p><a id="cite-url" target="_blank" rel="noopener noreferrer" hidden>Open source</a></p>
+      <div id="cite-text"></div>
+    </dialog>
+  </main>
+</body>
+</html>

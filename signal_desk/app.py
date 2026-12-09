@@ -1,0 +1,259 @@
+import json
+import logging
+import os
+import threading
+import time
+from datetime import date, datetime, time as wall_time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import httpx
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from urllib3.exceptions import HTTPError as URLFetchError
+
+from .ingest import AnthropicExtractor, BYTE_LIMIT, bse_announcements, cached_filings, download, scan
+from .market import BENCHMARK, UNIVERSE, Market, common_prices, portfolio_reference
+from .portfolio import optimize
+from .quant import HORIZON, backtest, estimate
+from .schemas import DISCLOSURE, Forecast, Nudge
+from .store import Store, now, valid_chain
+
+LOG = logging.getLogger(__name__)
+STATIC = Path(__file__).parent / "static"
+
+
+class Desk:
+    def __init__(self, store, market, extractor, filings):
+        self.store = store
+        self.market = market
+        self.extractor = extractor
+        self.filings = filings
+        self.lock = threading.RLock()
+        self.histories = {}
+        self.refresh_time = None
+
+    def refresh(self):
+        with self.lock:
+            if self.refresh_time is not None and time.monotonic() - self.refresh_time < 1800:
+                return
+            histories = self.market.histories()
+            benchmark = histories.get(BENCHMARK)
+            if not benchmark:
+                raise ValueError("Nifty 50 history is unavailable")
+            cached_filings(self.store, self.filings)
+            price_documents = {}
+            for ticker, history in histories.items():
+                day = max(history.closes)
+                text = (f"{ticker} closing value on {day}: {history.closes[day]:.4f}. "
+                        f"Source: {history.source}. Snapshot or retrieval time: {history.fetched_at}.")
+                price_documents[ticker] = self.store.put_document(history.source, history.url, text).id
+            with self.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                active = self.store.active(db)
+                for ticker in UNIVERSE.keys() & histories.keys():
+                    days, stocks, index = common_prices(histories[ticker], benchmark)
+                    if len(days) < 80 or days[-1] != max(benchmark.closes):
+                        continue
+                    day = date.fromisoformat(days[-1])
+                    existing = active.get(ticker)
+                    if existing and existing.as_of >= day:
+                        continue
+                    probability = estimate(stocks, index)
+                    source = f"{histories[ticker].source} / {benchmark.source}"
+                    forecast = Forecast(ticker=ticker, as_of=day, issued_at=now(), history_source=source,
+                                        quant_probability=probability, probability=min(.65, max(.35, probability)),
+                                        price_doc_ids=(price_documents[ticker], price_documents[BENCHMARK]))
+                    self.store.publish(db, forecast)
+                self.score(db, histories, benchmark)
+            self.histories = histories
+            self.refresh_time = time.monotonic()
+
+    def score(self, db, histories, benchmark):
+        events = db.execute("SELECT id, kind, payload FROM forecast_events ORDER BY id").fetchall()
+        scored = {json.loads(row["payload"])["forecast_id"] for row in events if row["kind"] == "score"}
+        sessions = sorted(benchmark.closes)
+        for row in events:
+            if row["kind"] != "forecast" or row["id"] in scored:
+                continue
+            forecast = Forecast.model_validate_json(row["payload"])
+            day = forecast.as_of.isoformat()
+            future = [session for session in sessions if session > day]
+            if len(future) < HORIZON:
+                continue
+            first_open = datetime.combine(date.fromisoformat(future[0]), wall_time(9, 15),
+                                          tzinfo=ZoneInfo("Asia/Kolkata"))
+            if forecast.issued_at >= first_open:
+                continue
+            end = future[HORIZON - 1]
+            stock = histories.get(forecast.ticker)
+            if not stock or not all(session in stock.closes and session in benchmark.closes for session in (day, end)):
+                continue
+            outcome = int(stock.closes[end] / stock.closes[day] > benchmark.closes[end] / benchmark.closes[day])
+            self.store.append(db, "score", {"forecast_id": row["id"], "end_date": end, "outcome": outcome,
+                                           "brier": (forecast.probability - outcome) ** 2,
+                                           "quant_brier": (forecast.quant_probability - outcome) ** 2})
+
+    def state(self, db):
+        as_of = max(self.histories[BENCHMARK].closes)
+        forecasts = [row for row in self.store.active(db).values() if row.as_of.isoformat() == as_of]
+        forecasts.sort(key=lambda row: row.ticker)
+        drawdown = portfolio_reference(self.histories[BENCHMARK])
+        return {"forecasts": [row.model_dump(mode="json") for row in forecasts],
+                "portfolio": optimize(forecasts, drawdown).model_dump(mode="json"), "disclosure": DISCLOSURE}
+
+    def apply(self, document, verified, eligible):
+        with self.lock, self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            before = self.state(db)
+            actionable = eligible and any(row.direction != "neutral" for row in verified)
+            fresh = not actionable or db.execute(
+                "INSERT OR IGNORE INTO evidence_processed VALUES (?)", (document.id,)
+            ).rowcount
+            if actionable and fresh:
+                for forecast in self.store.active(db).values():
+                    if forecast.as_of.isoformat() != max(self.histories[BENCHMARK].closes):
+                        continue
+                    picks = [row for row in verified if row.ticker == forecast.ticker and row.direction != "neutral"]
+                    directions = {row.direction for row in picks}
+                    if len(directions) != 1:
+                        continue
+                    previous_points = sum(nudge.points for nudge in forecast.nudges)
+                    target = min(8, max(-8, previous_points + (4 if picks[0].direction == "positive" else -4)))
+                    if target == previous_points:
+                        continue
+                    nudge = Nudge(points=target - previous_points, evidence=picks[0].evidence)
+                    updated = forecast.model_copy(update={"issued_at": now(), "nudges": (*forecast.nudges, nudge),
+                                                         "probability": min(.65, max(.35, forecast.quant_probability + target / 100))})
+                    self.store.publish(db, updated)
+            return before, self.state(db), bool(fresh)
+
+
+def event(stage, **payload):
+    return f"event: {stage}\ndata: {json.dumps({'disclosure': DISCLOSURE, **payload}, ensure_ascii=False)}\n\n"
+
+
+def create_app(desk=None):
+    load_dotenv()
+    if desk is None:
+        store = Store(os.getenv("SIGNAL_DB", ".runtime/desk.sqlite3"))
+        market = Market(store, os.getenv("SIGNAL_PRICE_SNAPSHOTS", "data/prices"),
+                        offline=os.getenv("SIGNAL_OFFLINE") == "1")
+        desk = Desk(store, market, AnthropicExtractor(), os.getenv("SIGNAL_FILINGS_DIR", "data/filings"))
+
+    app = FastAPI(title="Signal in the Noise")
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(_request, _exc):
+        return JSONResponse({"message": "Check the submitted fields.", "disclosure": DISCLOSURE}, status_code=422)
+
+    @app.get("/")
+    def home():
+        return FileResponse(STATIC / "index.html")
+
+    @app.get("/api/desk")
+    def research():
+        try:
+            with desk.lock:
+                desk.refresh()
+                with desk.store.connect() as db:
+                    state = desk.state(db)
+                    state["documents"] = [dict(row) for row in db.execute(
+                        "SELECT id, source, tier, fetched_at FROM documents ORDER BY fetched_at DESC LIMIT 25")]
+                    return state
+        except ValueError as exc:
+            raise HTTPException(503, {"message": str(exc), "disclosure": DISCLOSURE}) from exc
+
+    @app.get("/api/evidence/{doc_id}")
+    def evidence(doc_id: str):
+        document = desk.store.document(doc_id)
+        if not document:
+            raise HTTPException(404, {"message": "Evidence unavailable", "disclosure": DISCLOSURE})
+        return {**document.model_dump(mode="json"), "disclosure": DISCLOSURE}
+
+    @app.post("/api/sources/refresh")
+    def refresh_sources():
+        count = announcements = 0
+        if not desk.market.offline:
+            announcements = bse_announcements(desk.store)
+            for ticker in list(UNIVERSE)[:3]:
+                count += len(desk.market.news_documents(ticker))
+        return {"news_documents": count, "announcements": announcements,
+                "offline": desk.market.offline, "disclosure": DISCLOSURE}
+
+    @app.get("/api/ledger")
+    def ledger():
+        events = desk.store.events()
+        return {"chain_valid": valid_chain(events), "events": [{**row, "payload": json.loads(row["payload"])}
+                                                              for row in events], "disclosure": DISCLOSURE}
+
+    @app.get("/api/backtest")
+    def quant_backtest():
+        with desk.lock:
+            desk.refresh()
+            results = {}
+            for ticker, history in desk.histories.items():
+                if ticker == BENCHMARK:
+                    continue
+                _, stock, index = common_prices(history, desk.histories[BENCHMARK])
+                if len(stock) >= 80:
+                    errors = backtest(stock, index)
+                    if errors:
+                        results[ticker] = {"forecasts": len(errors), "brier": sum(errors) / len(errors)}
+        return {"quant_only": True, "results": results, "disclosure": DISCLOSURE}
+
+    @app.post("/api/inject")
+    def inject(source: str = Form(..., min_length=1, max_length=160), text: str = Form(""),
+               url: str = Form(""), pdf: UploadFile | None = File(None)):
+        def trace():
+            try:
+                if sum([bool(text.strip()), bool(url.strip()), pdf is not None]) != 1 or not source.strip():
+                    raise ValueError("Provide a claimed source and exactly one text, HTTPS URL, or PDF")
+                if pdf is not None:
+                    data, origin, media = pdf.file.read(BYTE_LIMIT + 1), None, "application/pdf"
+                elif url.strip():
+                    data, origin, media = download(url.strip())
+                else:
+                    data, origin, media = text.encode(), None, "text/plain"
+                yield event("ingest", message=f"Received {len(data):,} bytes.")
+                cleaned, flags = scan(data, media)
+                yield event("scan", message="Hidden-text scan complete.", flags=flags)
+                document = desk.store.put_document(source.strip(), origin, cleaned)
+                yield event("tiering", message=f"Tier {document.tier}", doc_id=document.id)
+                candidates, dropped, summary = desk.extractor.extract(document)
+                yield event("extraction", message=summary, candidates=len(candidates) + dropped)
+                verified = [row for row in candidates if row.ticker in UNIVERSE and row.evidence.doc_id == document.id
+                            and not any(char.isnumeric() for char in row.evidence.claim)
+                            and desk.store.verify(row.evidence)]
+                total = len(candidates) + dropped
+                yield event("verification", message=f"{len(verified)}/{total} verified, {total - len(verified)} dropped",
+                            claims=[claim.evidence.model_dump(mode="json") for claim in verified])
+                desk.refresh()
+                eligible = document.tier <= 2 and not flags
+                before, after, fresh = desk.apply(document, verified, eligible)
+                message = ("Previously processed evidence." if not fresh else
+                           "Forecasts recalculated within the nudge cap." if eligible else
+                           "Evidence recorded. Forecast adjustments require a recognized source and a clean scan.")
+                yield event("forecast", message=message, before=before["forecasts"], after=after["forecasts"])
+                yield event("portfolio", message="Paper allocation recalculated.", before=before["portfolio"],
+                            after=after["portfolio"])
+            except (ValueError, OSError, URLFetchError, httpx.HTTPError) as exc:
+                yield event("error", message=str(exc) if isinstance(exc, ValueError) else "Source could not be retrieved.")
+            except Exception:
+                LOG.exception("Item processing failed")
+                yield event("error", message="Item processing failed.")
+            finally:
+                if pdf:
+                    pdf.file.close()
+
+        return StreamingResponse(trace(), media_type="text/event-stream", headers={"Cache-Control": "no-cache",
+                                                                                     "X-Accel-Buffering": "no"})
+
+    return app
+
+
+app = create_app()

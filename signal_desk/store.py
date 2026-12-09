@@ -1,0 +1,137 @@
+import hashlib
+import json
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .schemas import Claim, Evidence, Forecast
+
+EXCHANGES = {"nseindia.com", "bseindia.com", "rbi.org.in", "sebi.gov.in"}
+MEDIA = {"reuters.com", "moneycontrol.com", "economictimes.indiatimes.com", "livemint.com"}
+COMPANIES = {"ril.com", "tcs.com", "infosys.com", "hdfcbank.com", "icicibank.com",
+             "axisbank.com", "itcportal.com", "hul.co.in", "tatasteel.com", "jswsteel.in",
+             "sunpharma.com", "cipla.com", "marutisuzuki.com", "eichermotocorp.com", "drreddys.com"}
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def tier_for(domain):
+    domain = (domain or "").lower().rstrip(".").removeprefix("www.")
+    if domain in EXCHANGES | COMPANIES or domain in {"archives.nseindia.com", "nsearchives.nseindia.com", "api.bseindia.com"}:
+        return 1
+    return 2 if domain in MEDIA else 3
+
+
+class Store:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.connect() as db:
+            db.executescript("""
+                PRAGMA journal_mode=WAL;
+                CREATE TABLE IF NOT EXISTS documents (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, url TEXT, domain TEXT,
+                    tier INTEGER NOT NULL, fetched_at TEXT NOT NULL, full_text TEXT NOT NULL,
+                    content_hash TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS price_cache (
+                    ticker TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, payload TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS forecast_events (
+                    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL,
+                    previous_hash TEXT NOT NULL, event_hash TEXT UNIQUE NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS active_forecasts (
+                    ticker TEXT PRIMARY KEY, event_id INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS evidence_processed (
+                    doc_id TEXT PRIMARY KEY
+                );
+                CREATE TRIGGER IF NOT EXISTS forecast_no_update BEFORE UPDATE ON forecast_events
+                BEGIN SELECT RAISE(ABORT, 'append-only ledger'); END;
+                CREATE TRIGGER IF NOT EXISTS forecast_no_delete BEFORE DELETE ON forecast_events
+                BEGIN SELECT RAISE(ABORT, 'append-only ledger'); END;
+            """)
+
+    @contextmanager
+    def connect(self):
+        db = sqlite3.connect(self.path, timeout=20)
+        db.row_factory = sqlite3.Row
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def put_document(self, source, url, text):
+        domain = urlsplit(url).hostname if url else None
+        content_hash = digest(text)
+        key = digest(json.dumps([url, content_hash]))
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO documents VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (key, source, url, domain, tier_for(domain), now().isoformat(), text, content_hash))
+        return self.document(key)
+
+    def document(self, doc_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if row:
+            return Evidence(id=row["id"], source=row["source"], url=row["url"], domain=row["domain"],
+                            tier=row["tier"], fetched_at=row["fetched_at"], text=row["full_text"],
+                            content_hash=row["content_hash"])
+
+    def verify(self, claim: Claim):
+        doc = self.document(claim.doc_id)
+        start, end = claim.span
+        return bool(doc and end <= len(doc.text) and doc.text[start:end] == claim.quote)
+
+    def cached_prices(self, ticker):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM price_cache WHERE ticker = ?", (ticker,)).fetchone()
+        if row:
+            return datetime.fromisoformat(row["fetched_at"]), json.loads(row["payload"])
+
+    def cache_prices(self, ticker, closes):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO price_cache VALUES (?, ?, ?)",
+                       (ticker, now().isoformat(), json.dumps(closes)))
+
+    @staticmethod
+    def append(db, kind, data):
+        payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        row = db.execute("SELECT event_hash FROM forecast_events ORDER BY id DESC LIMIT 1").fetchone()
+        previous = row[0] if row else "0" * 64
+        event_hash = digest(json.dumps([previous, kind, payload], separators=(",", ":")))
+        return db.execute("INSERT INTO forecast_events(kind,payload,previous_hash,event_hash) VALUES (?,?,?,?)",
+                          (kind, payload, previous, event_hash)).lastrowid
+
+    def events(self):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM forecast_events ORDER BY id")]
+
+    def active(self, db):
+        return {row["ticker"]: Forecast.model_validate_json(row["payload"]) for row in db.execute("""
+            SELECT a.ticker, e.payload FROM active_forecasts a JOIN forecast_events e ON a.event_id=e.id
+        """)}
+
+    def publish(self, db, forecast):
+        event_id = self.append(db, "forecast", forecast.model_dump(mode="json"))
+        db.execute("INSERT OR REPLACE INTO active_forecasts VALUES (?, ?)", (forecast.ticker, event_id))
+
+
+def valid_chain(events):
+    previous = "0" * 64
+    for row in events:
+        expected = digest(json.dumps([previous, row["kind"], row["payload"]], separators=(",", ":")))
+        if row["previous_hash"] != previous or row["event_hash"] != expected:
+            return False
+        previous = expected
+    return True

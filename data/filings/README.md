@@ -1,0 +1,1 @@
+Place licensed or public filings you are permitted to cache here. Each PDF can have a sibling JSON provenance file, for example `filing.json` with `{"source":"Issuer investor relations","url":"https://www.issuer.example/filing.pdf"}`. The desk extracts text on refresh. Uploads without a fetched source URL are tier 3 even when their claimed source names a company or exchange.
