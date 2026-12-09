@@ -2,12 +2,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Literal, TypeVar
+from urllib.parse import quote
 
 import httpx
 import httpx2
@@ -24,6 +26,72 @@ Result = TypeVar("Result", bound=BaseModel)
 
 class LLMUnavailable(Exception):
     """A provider could not produce a validated result."""
+
+    def __init__(self, message, *, reason=None):
+        super().__init__(message)
+        self.reason = reason
+
+
+def redact_credentials(text, key):
+    if key:
+        text = text.replace(key, "[REDACTED]").replace(quote(key, safe=""), "[REDACTED]")
+    text = re.sub(r"(?i)([?&]key=|bearer\s+)[^&\s\x22\x27]+", r"\1[REDACTED]", text)
+    return re.sub(r"(?:AIza[\w-]{30,}|sk-ant-[\w-]{12,})", "[REDACTED]", text)
+
+
+def provider_error(exc, key):
+    """Read the provider's error without exposing request headers or credentials."""
+    response = getattr(exc, "response", None)
+    status = getattr(exc, "code", None) or getattr(response, "status_code", None)
+    details = getattr(exc, "details", None)
+    body = response.text if response is not None else ""
+    if not body and details:
+        body = json.dumps(details, ensure_ascii=False)
+    message = getattr(exc, "message", None)
+    if not message and body:
+        try:
+            payload = json.loads(body)
+            error = payload.get("error", payload) if isinstance(payload, dict) else {}
+            message = error.get("message") if isinstance(error, dict) else None
+        except ValueError:
+            message = body if not body.lstrip().startswith("<") else None
+
+    detail = redact_credentials(str(exc), key)
+    safe_message = re.sub(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", " ",
+                          redact_credentials(str(message or ""), key))
+    safe_message = " ".join(safe_message.split())
+    if status:
+        reason = f"HTTP {status}: {safe_message or 'Provider rejected the request'}"
+    elif isinstance(exc, (httpx.TimeoutException, httpx2.TimeoutException)):
+        reason = "Provider request timed out"
+    else:
+        reason = f"{type(exc).__name__}: could not reach the provider"
+    if len(reason) > 220:
+        first_sentence = reason.partition(". ")[0]
+        reason = first_sentence if len(first_sentence) <= 220 else reason[:219].rstrip() + "…"
+    return status, detail, redact_credentials(body, key), reason
+
+
+def gemini_schema(schema):
+    """Keep the JSON shape manageable for Gemini's constrained decoder."""
+    local_constraints = {
+        "title", "default", "format", "pattern", "minLength", "maxLength", "minItems", "maxItems",
+        "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+    }
+    result = {}
+    for name, value in schema.items():
+        if name in local_constraints:
+            continue
+        if name in {"properties", "$defs"}:
+            value = {key: gemini_schema(item) for key, item in value.items()}
+        elif name in {"anyOf", "oneOf", "allOf", "prefixItems"}:
+            value = [gemini_schema(item) for item in value]
+        elif name in {"items", "additionalProperties"} and isinstance(value, dict):
+            value = gemini_schema(value)
+        result[name] = value
+    if "prefixItems" in schema and schema.get("minItems") == schema.get("maxItems") == len(schema["prefixItems"]):
+        result.update(minItems=schema["minItems"], maxItems=schema["maxItems"])
+    return result
 
 
 @dataclass
@@ -124,15 +192,17 @@ class LLM:
                 else:
                     raw, inputs, outputs = self._anthropic(prompt, spec, model)
             except (errors.APIError, httpx.HTTPError, httpx2.HTTPError) as exc:
-                status = getattr(exc, "code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+                status, detail, body, reason = provider_error(exc, self.key)
+                LOG.warning("LLM request failed provider=%s role=%s error=%s status=%s detail=%r body=%r",
+                            self.provider, role, type(exc).__name__, status, detail, body)
                 if transient < 2 and (status == 429 or isinstance(status, int) and 500 <= status < 600):
                     time.sleep(2 ** transient)
                     transient += 1
                     continue
                 if usage is not None and status != 429:
                     usage.estimated_usd = None
-                LOG.warning("LLM request failed for %s/%s (%s)", self.provider, role, status or type(exc).__name__)
-                raise LLMUnavailable("LLM unavailable. The provider request failed.") from None
+                message = reason if reason.endswith((".", "!", "?", "…")) else reason + "."
+                raise LLMUnavailable(f"LLM unavailable. {message}", reason=reason) from None
             if usage is not None:
                 usage.record(model, inputs, outputs)
             try:
@@ -151,9 +221,10 @@ class LLM:
         response = self.client.models.generate_content(
             model=model, contents=prompt,
             config=types.GenerateContentConfig(
-                response_mime_type="application/json", response_json_schema=schema,
+                response_mime_type="application/json", response_json_schema=gemini_schema(schema),
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                 max_output_tokens=4096 if role == "extract" else 8192,
+                http_options=types.HttpOptions(timeout=60_000) if role == "judge" else None,
             ),
         )
         usage = response.usage_metadata

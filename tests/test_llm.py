@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -8,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from signal_desk import llm
 from signal_desk.llm import AnalysisUsage, LLM, LLMUnavailable, track_usage
+from signal_desk.schemas import Extractions
 from signal_desk.store import Store
 
 
@@ -43,7 +45,10 @@ def test_gemini_retries_invalid_json_and_persists_only_valid_output(backend):
     assert usage.estimated_usd == pytest.approx(.00012)
     assert len(generate.call_args_list) == 2
     config = generate.call_args.kwargs["config"]
-    assert config.response_json_schema == Answer.model_json_schema()
+    assert config.response_json_schema == {
+        "additionalProperties": False, "properties": {"accepted": {"type": "boolean"}},
+        "required": ["accepted"], "type": "object",
+    }
     assert config.response_mime_type == "application/json"
     assert not config.tools and config.automatic_function_calling.disable
     assert "matching the response schema" in generate.call_args.kwargs["contents"]
@@ -59,6 +64,7 @@ def test_rate_limit_and_server_error_backoff(backend, monkeypatch):
     assert not backend.complete_json("metadata", Answer, "judge").accepted
     assert [call.args[0] for call in sleep.call_args_list] == [1, 2]
     assert generate.call_args.kwargs["model"] == llm.GEMINI_JUDGE
+    assert generate.call_args.kwargs["config"].http_options.timeout == 60_000
 
 
 def test_rejects_schema_mismatch_twice_and_missing_key(backend):
@@ -87,3 +93,20 @@ def test_anthropic_is_selectable(backend, monkeypatch):
     assert anthropic.complete_json("document", Answer, "extract").accepted
     assert client.post.call_args.kwargs["json"]["model"] == "test-claude"
     assert "tools" not in client.post.call_args.kwargs["json"]
+
+
+def test_gemini_extraction_uses_simple_wire_schema_and_strict_local_validation(backend):
+    generate = backend.client.models.generate_content
+    invalid_claim = {
+        "ticker": "TCS.NS", "direction": "positive",
+        "evidence": {"claim": "x" * 501, "doc_id": "doc", "quote": "TCS", "span": [0, 3]},
+    }
+    generate.side_effect = [reply(json.dumps({"claims": [invalid_claim]})), reply('{"claims":[]}')]
+    assert backend.complete_json("document", Extractions, "extract").claims == []
+    assert generate.call_count == 2
+    wire = generate.call_args.kwargs["config"].response_json_schema
+    assert wire["properties"]["claims"]["items"]["$ref"] == "#/$defs/Extraction"
+    assert "maxItems" not in wire["properties"]["claims"]
+    assert "maxLength" not in wire["$defs"]["Claim"]["properties"]["claim"]
+    assert wire["$defs"]["Claim"]["properties"]["span"]["minItems"] == 2
+    assert all("format" not in part for part in wire["$defs"]["Extraction"]["properties"]["event_date"]["anyOf"])

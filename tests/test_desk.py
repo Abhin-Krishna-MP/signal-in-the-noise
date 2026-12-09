@@ -3,9 +3,13 @@ import json
 import sqlite3
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from google.genai import errors
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -113,6 +117,38 @@ def test_verified_item_updates_once_and_rejects_wrong_span(desk, monkeypatch):
     repeat = frames(client.post("/api/inject", data={"source": "Alternate label", "url": "https://ril.com/Issuer adds capacity"}))
     assert repeat["forecast"]["message"] == "Previously processed evidence."
     assert client.get("/api/ledger").json()["chain_valid"]
+
+
+@pytest.mark.parametrize("role", ["extract", "judge"])
+def test_provider_failure_is_logged_redacted_and_excluded(desk, monkeypatch, caplog, role):
+    article = "Reliance opened a new office."
+    url = "https://www.ril.com/news/office"
+    document = desk.store.put_document("Issuer", url, article)
+    secret = "test-provider-secret-do-not-report"
+    payload = {"error": {"message": f"Invalid schema for {secret}", "internal": "provider diagnostic marker"}}
+    failure = errors.ClientError(400, payload, response=httpx.Response(400, json=payload))
+    extract = SimpleNamespace(text=json.dumps({"claims": [{
+        "ticker": "RELIANCE.NS", "direction": "positive",
+        "evidence": {"claim": "Reliance expanded operations", "doc_id": document.id,
+                     "quote": article, "span": [0, len(article)]},
+    }]}), usage_metadata=None)
+    provider = Mock()
+    provider.models.generate_content.side_effect = [failure] if role == "extract" else [extract, failure]
+    desk.extractor = Extractor(LLM(desk.store, provider="gemini", key=secret, client=provider))
+    monkeypatch.setattr(service, "download", lambda _: (article.encode(), url, "text/plain"))
+
+    response = TestClient(create_app(desk)).post("/api/inject", data={"source": "Issuer", "url": url})
+    trace = frames(response)
+    reason = (trace["extraction"]["message"] if role == "extract"
+              else trace["verification"]["decisions"][0]["reason"])
+    assert "HTTP 400: Invalid schema for [REDACTED]" in reason
+    assert "provider diagnostic marker" not in response.text
+    assert "ClientError status=400" in caplog.text
+    assert "body=" in caplog.text and "provider diagnostic marker" in caplog.text
+    assert secret not in caplog.text and secret not in response.text
+    assert trace["forecast"]["message"] == "LLM unavailable. Item excluded from forecasts."
+    assert trace["forecast"]["before"] == trace["forecast"]["after"]
+    assert trace["portfolio"]["before"] == trace["portfolio"]["after"]
 
 
 def test_ledger_scores_completed_horizon_and_is_append_only(desk):

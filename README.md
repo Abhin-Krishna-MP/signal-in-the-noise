@@ -32,6 +32,8 @@ Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to switch providers. Both A
 
 The desk validates structured responses before caching them in SQLite. The analysis cost meter shows provider-reported tokens and an estimated standard API cost for known models. Local cache hits incur no API cost. If a key is missing or a provider fails, the trace shows **LLM unavailable** and excludes the item from forecasts. Quant forecasts remain available.
 
+To check the configured models with a synthetic document and an empty response cache, run `.venv/bin/python scripts/llm_smoke_test.py`. The smoke test makes live calls to the configured provider and exits nonzero if either role fails. The server log records redacted provider error details and the inject trace shows a short reason.
+
 ## Data sources
 
 | Source | Data used | Terms | “As of” behavior |

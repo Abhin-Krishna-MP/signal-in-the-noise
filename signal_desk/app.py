@@ -309,10 +309,11 @@ def create_app(desk=None):
                     try:
                         with track_usage(usage):
                             judgement = desk.judge(eligible, document.tier)
-                    except LLMUnavailable:
+                    except LLMUnavailable as exc:
                         unavailable = True
+                        reason = (exc.reason or "Judge unavailable").rstrip(".")
                         for _, _, decision in eligible:
-                            decision.update(status="LLM unavailable", reason="Judge unavailable. Item excluded.")
+                            decision.update(status="LLM unavailable", reason=f"{reason}. Item excluded.")
                     else:
                         for (row, assessment, decision), allowed in zip(eligible, judgement, strict=True):
                             if allowed:
