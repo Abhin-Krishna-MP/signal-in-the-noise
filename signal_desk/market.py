@@ -3,7 +3,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from datetime import time as wall_time, timedelta
+from datetime import date, time as wall_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -13,6 +13,11 @@ from .store import now
 
 LOG = logging.getLogger(__name__)
 BENCHMARK = "^NSEI"
+INDIA = ZoneInfo("Asia/Kolkata")
+LIVE_SOURCE = "Yahoo Finance"
+CACHE_SOURCE = "Yahoo Finance cache"
+STALE_CACHE_SOURCE = "Stale Yahoo Finance cache"
+SNAPSHOT_SOURCE = "Historical snapshot"
 UNIVERSE = {
     "RELIANCE.NS": "Energy", "ONGC.NS": "Energy",
     "TCS.NS": "Technology", "INFY.NS": "Technology", "HCLTECH.NS": "Technology",
@@ -30,15 +35,40 @@ class History:
     fetched_at: str
     url: str | None = None
 
+    @property
+    def last_date(self):
+        return date.fromisoformat(max(self.closes))
+
+    @property
+    def badge(self):
+        if self.source == LIVE_SOURCE:
+            return "LIVE"
+        if self.source == SNAPSHOT_SOURCE:
+            return f"SNAPSHOT as of {self.fetched_at[:10]}"
+        return "CACHED"
+
+
+def cache_ttl(instant):
+    india = instant.astimezone(INDIA)
+    if india.weekday() < 5 and wall_time(9, 15) <= india.time() < wall_time(15, 30):
+        return timedelta(minutes=15)
+    return timedelta(hours=6)
+
+
+def completed_session_cutoff(instant):
+    india = instant.astimezone(INDIA)
+    return india.date() - timedelta(days=int(india.time() < wall_time(16)))
+
 
 class Yahoo:
-    def __init__(self):
+    def __init__(self, request_interval=0.65):
+        self.request_interval = request_interval
         self.lock = threading.Lock()
         self.last_request = 0.0
 
     def request(self, operation):
         with self.lock:
-            time.sleep(max(0, 0.65 - (time.monotonic() - self.last_request)))
+            time.sleep(max(0, self.request_interval - (time.monotonic() - self.last_request)))
             try:
                 return operation()
             finally:
@@ -47,8 +77,7 @@ class Yahoo:
     def history(self, ticker):
         def fetch():
             frame = yf.Ticker(ticker).history(period="3y", auto_adjust=True, timeout=8, raise_errors=True)
-            india = now().astimezone(ZoneInfo("Asia/Kolkata"))
-            cutoff = india.date() - timedelta(days=int(india.time() < wall_time(16)))
+            cutoff = completed_session_cutoff(now())
             return {day.date().isoformat(): float(price) for day, price in frame["Close"].dropna().items()
                     if day.date() <= cutoff and price > 0}
         return self.request(fetch)
@@ -62,42 +91,46 @@ class Market:
         self.store = store
         self.directory = Path(directory)
         self.offline = offline
-        if provider is None:
+        if provider is None and not offline:
             yf.set_tz_cache_location(str(store.path.parent / "yfinance"))
         self.provider = provider or Yahoo()
 
     def snapshot(self, ticker):
         path = self.directory / f"{ticker}.json"
-        if path.is_file():
+        try:
             snapshot = json.loads(path.read_text())
-            return History(snapshot["closes"], "Historical snapshot", snapshot["as_of"], snapshot.get("url"))
+            if snapshot["closes"]:
+                return History(snapshot["closes"], SNAPSHOT_SOURCE, snapshot["as_of"], snapshot.get("url"))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            LOG.warning("Snapshot unavailable for %s (%s)", ticker, type(exc).__name__)
 
     def histories(self):
         histories = {}
-        live = not self.offline
         for ticker in [BENCHMARK, *UNIVERSE]:
+            if not self.offline:
+                try:
+                    closes = self.provider.history(ticker)
+                    if len(closes) < 80:
+                        raise ValueError("Insufficient live history")
+                except Exception as exc:
+                    LOG.warning("Live history unavailable for %s (%s)", ticker, type(exc).__name__)
+                else:
+                    self.store.cache_prices(ticker, closes)
+                    histories[ticker] = History(closes, LIVE_SOURCE, now().isoformat())
+                    continue
+
             cache = self.store.cached_prices(ticker)
-            if cache and now() - cache[0] < timedelta(hours=6):
-                history = History(cache[1], "Yahoo Finance cache", cache[0].isoformat())
-            else:
-                history = None
-                if live:
-                    try:
-                        closes = self.provider.history(ticker)
-                        if len(closes) < 80:
-                            raise ValueError("Insufficient live history")
-                        self.store.cache_prices(ticker, closes)
-                        history = History(closes, "Yahoo Finance", now().isoformat())
-                    except Exception as exc:
-                        LOG.warning("Live history unavailable for %s (%s)", ticker, type(exc).__name__)
-                        if ticker == BENCHMARK:
-                            live = False
-                snap = self.snapshot(ticker)
-                if not history and cache and (not snap or max(cache[1]) >= max(snap.closes)):
-                    history = History(cache[1], "Stale Yahoo Finance cache", cache[0].isoformat())
-                history = history or snap
-            if history:
-                histories[ticker] = history
+            if cache and cache[1]:
+                instant = now()
+                source = CACHE_SOURCE if instant - cache[0] < cache_ttl(instant) else STALE_CACHE_SOURCE
+                histories[ticker] = History(cache[1], source, cache[0].isoformat())
+                continue
+
+            snapshot = self.snapshot(ticker)
+            if snapshot:
+                histories[ticker] = snapshot
         return histories
 
     def news_documents(self, ticker):

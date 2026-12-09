@@ -3,7 +3,7 @@ import logging
 import os
 import threading
 import time
-from datetime import date, datetime, time as wall_time
+from datetime import date, datetime, time as wall_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from urllib3.exceptions import HTTPError as URLFetchError
 
 from .ingest import AnthropicExtractor, BYTE_LIMIT, bse_announcements, cached_filings, download, scan
-from .market import BENCHMARK, UNIVERSE, Market, common_prices, portfolio_reference
+from .market import BENCHMARK, INDIA, UNIVERSE, Market, cache_ttl, common_prices, portfolio_reference
 from .portfolio import optimize
 from .quant import HORIZON, backtest, estimate
 from .schemas import DISCLOSURE, Forecast, Nudge
@@ -38,7 +38,9 @@ class Desk:
 
     def refresh(self):
         with self.lock:
-            if self.refresh_time is not None and time.monotonic() - self.refresh_time < 1800:
+            started = time.monotonic()
+            refresh_interval = min(cache_ttl(now()).total_seconds(), 1800)
+            if self.refresh_time is not None and started - self.refresh_time < refresh_interval:
                 return
             histories = self.market.histories()
             benchmark = histories.get(BENCHMARK)
@@ -70,7 +72,7 @@ class Desk:
                     self.store.publish(db, forecast)
                 self.score(db, histories, benchmark)
             self.histories = histories
-            self.refresh_time = time.monotonic()
+            self.refresh_time = started
 
     def score(self, db, histories, benchmark):
         events = db.execute("SELECT id, kind, payload FROM forecast_events ORDER BY id").fetchall()
@@ -99,7 +101,8 @@ class Desk:
 
     def state(self, db):
         as_of = max(self.histories[BENCHMARK].closes)
-        forecasts = [row for row in self.store.active(db).values() if row.as_of.isoformat() == as_of]
+        forecasts = [row for row in self.store.active(db).values() if row.as_of.isoformat() == as_of
+                     and row.ticker in self.histories and as_of in self.histories[row.ticker].closes]
         forecasts.sort(key=lambda row: row.ticker)
         drawdown = portfolio_reference(self.histories[BENCHMARK])
         return {"forecasts": [row.model_dump(mode="json") for row in forecasts],
@@ -155,6 +158,10 @@ def create_app(desk=None):
     def home():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/health")
+    def health():
+        return {"status": "ok"}
+
     @app.get("/api/desk")
     def research():
         try:
@@ -162,6 +169,12 @@ def create_app(desk=None):
                 desk.refresh()
                 with desk.store.connect() as db:
                     state = desk.state(db)
+                    oldest_fresh_date = now().astimezone(INDIA).date() - timedelta(days=7)
+                    state["price_badges"] = {row["ticker"]: desk.histories[row["ticker"]].badge
+                                             for row in state["forecasts"]}
+                    displayed_tickers = (BENCHMARK, *state["price_badges"])
+                    state["stale_prices"] = any(desk.histories[ticker].last_date < oldest_fresh_date
+                                                for ticker in displayed_tickers)
                     state["documents"] = [dict(row) for row in db.execute(
                         "SELECT id, source, tier, fetched_at FROM documents ORDER BY fetched_at DESC LIMIT 25")]
                     return state
@@ -257,3 +270,9 @@ def create_app(desk=None):
 
 
 app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "3000")))

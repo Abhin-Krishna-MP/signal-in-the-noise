@@ -62,3 +62,17 @@ dialog::backdrop { background: #0008; }
 mark { background: var(--mark); color: #222; }
 details { margin-top: 1rem; }
 summary { font-weight: 650; margin-bottom: .4rem; }
+
+.price-badge {
+  display: inline-block;
+  border: 1px solid var(--muted);
+  border-radius: .35rem;
+  padding: .15rem .4rem;
+  font-size: .75rem;
+  vertical-align: middle;
+}
+.price-warning {
+  border: 1px solid var(--muted);
+  border-left-width: .35rem;
+  padding: .75rem 1rem;
+}

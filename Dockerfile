@@ -7,4 +7,4 @@ RUN --mount=type=secret,id=build_ca \
 COPY signal_desk signal_desk
 COPY data data
 EXPOSE 3000
-CMD ["uvicorn", "signal_desk.app:app", "--host", "0.0.0.0", "--port", "3000"]
+CMD ["python", "-m", "signal_desk.app"]

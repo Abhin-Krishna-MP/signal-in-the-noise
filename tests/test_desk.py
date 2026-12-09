@@ -1,7 +1,7 @@
 import io
 import json
 import sqlite3
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -36,10 +36,13 @@ def frames(response):
 
 def test_offline_dashboard_and_backtest(desk):
     client = TestClient(create_app(desk))
+    assert client.get("/health").json() == {"status": "ok"}
     assert "Market research" in client.get("/").text
     state = client.get("/api/desk").json()
     assert len(state["forecasts"]) == len(UNIVERSE)
-    assert all(item["as_of"] == "2021-04-30" for item in state["forecasts"])
+    benchmark = desk.histories[BENCHMARK]
+    assert all(item["as_of"] == benchmark.last_date.isoformat() for item in state["forecasts"])
+    assert state["price_badges"] == {ticker: desk.histories[ticker].badge for ticker in UNIVERSE}
     assert all(rule["passed"] for rule in state["portfolio"]["constraints"])
     assert len(state["documents"]) == 16
     price = client.get("/api/evidence/" + state["forecasts"][0]["price_doc_ids"][0]).json()
@@ -47,6 +50,17 @@ def test_offline_dashboard_and_backtest(desk):
     results = client.get("/api/backtest").json()
     assert results["quant_only"] and len(results["results"]) == len(UNIVERSE)
     assert all(item["forecasts"] > 0 and 0 <= item["brier"] <= 1 for item in results["results"].values())
+
+
+def test_dashboard_staleness_uses_close_date(desk, monkeypatch):
+    client = TestClient(create_app(desk))
+    last_close = desk.market.snapshot(BENCHMARK).last_date
+    for age, stale in [(7, False), (8, True)]:
+        instant = datetime.combine(last_close + timedelta(days=age), time(12), tzinfo=timezone.utc)
+        monkeypatch.setattr(service, "now", lambda: instant)
+        state = client.get("/api/desk").json()
+        assert state["stale_prices"] is stale
+        assert all(badge.startswith("SNAPSHOT as of ") for badge in state["price_badges"].values())
 
 
 def test_text_and_pdf_stream(desk):

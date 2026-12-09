@@ -90,7 +90,7 @@ function renderPortfolio(portfolio) {
   );
 }
 
-function researchCard(forecast) {
+function researchCard(forecast, badge) {
   const card = node("article", undefined, "card");
   const definition = node("dl");
   const ticker = forecast.ticker.replace(/\.NS$/, "");
@@ -118,7 +118,9 @@ function researchCard(forecast) {
     node("dt", "What would change our mind"),
     node("dd", "A shift in relative momentum or volatility, or new relevant evidence with a verified citation."),
   );
-  card.append(node("h3", ticker), node("p", forecast.history_source + " · " + forecast.as_of), definition);
+  const heading = node("h3", ticker);
+  heading.append(" ", node("span", badge, "price-badge"));
+  card.append(heading, node("p", "Forecast as of " + forecast.as_of), definition);
   return card;
 }
 
@@ -127,7 +129,8 @@ async function loadDesk() {
     const state = await (await request("/api/desk")).json();
     const forecastCount = state.forecasts.length;
     $("#status").textContent = forecastCount ? forecastCount + " forecasts · 20 trading sessions" : "No forecasts available.";
-    $("#cards").replaceChildren(...state.forecasts.map(researchCard));
+    $("#price-warning").hidden = !state.stale_prices;
+    $("#cards").replaceChildren(...state.forecasts.map((row) => researchCard(row, state.price_badges[row.ticker])));
     $("#documents").replaceChildren(...state.documents.map((doc) => {
       const item = node("li");
       item.append(evidenceLink(doc.source + " · Tier " + doc.tier, doc.id));
