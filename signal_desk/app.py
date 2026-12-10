@@ -3,11 +3,11 @@ import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from datetime import date, datetime, time as wall_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-import httpx
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -15,7 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from urllib3.exceptions import HTTPError as URLFetchError
 
-from .ingest import BYTE_LIMIT, Extractor, bse_announcements, cached_filings, download, scan
+from .ingest import (BYTE_LIMIT, DocumentTooLarge, Extractor, UnsafeURL, bse_announcements,
+                     cached_filings, download, scan)
 from .llm import AnalysisUsage, LLM, LLMUnavailable, track_usage
 from .manipulation import CORROBORATION, EvidenceGate, event_types
 from .market import (BENCHMARK, INDIA, MAX_REFRESH_AGE, MIN_HISTORY, UNIVERSE, Market, cache_ttl,
@@ -24,6 +25,7 @@ from .portfolio import optimize
 from .quant import HORIZON, backtest, estimate
 from .scanner import ScanRejected
 from .schemas import DISCLOSURE, Forecast, JudgeDecisions, Nudge
+from .security import TEXT_LIMIT, SecurityMiddleware, error_response
 from .store import Store, now, valid_chain
 
 LOG = logging.getLogger(__name__)
@@ -193,7 +195,18 @@ def create_app(desk=None):
                         offline=os.getenv("SIGNAL_OFFLINE") == "1")
         desk = Desk(store, market, Extractor(LLM(store)), os.getenv("SIGNAL_FILINGS_DIR", "data/filings"))
 
-    app = FastAPI(title="Signal in the Noise")
+    @asynccontextmanager
+    async def lifespan(_app):
+        # Transport INFO logs can include URLs and provider credentials in query strings.
+        for name in ("httpx", "httpx2", "httpcore", "httpcore2", "urllib3", "google_genai"):
+            logging.getLogger(name).setLevel(logging.WARNING)
+        llm = desk.extractor.llm
+        if isinstance(llm, LLM) and not llm.key:
+            LOG.warning("The configured model provider has no API key. Qualitative analysis is unavailable.")
+        yield
+
+    app = FastAPI(title="Signal in the Noise", debug=False, docs_url=None, redoc_url=None, lifespan=lifespan)
+    app.add_middleware(SecurityMiddleware)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
     @app.exception_handler(RequestValidationError)
@@ -235,7 +248,8 @@ def create_app(desk=None):
                         "SELECT id, source, tier, fetched_at FROM documents ORDER BY fetched_at DESC LIMIT 25")]
                     return state
         except ValueError as exc:
-            raise HTTPException(503, {"message": str(exc), "disclosure": DISCLOSURE}) from exc
+            LOG.warning("Market research refresh failed (%s)", type(exc).__name__)
+            return error_response(503, "Market research is temporarily unavailable.")
 
     @app.get("/api/evidence/{doc_id}")
     def evidence(doc_id: str):
@@ -277,24 +291,49 @@ def create_app(desk=None):
 
     @app.post("/api/inject")
     def inject(source: str = Form(..., min_length=1, max_length=160), text: str = Form(""),
-               url: str = Form(""), pdf: UploadFile | None = File(None)):
+               url: str = Form("", max_length=2048), pdf: UploadFile | None = File(None)):
+        if len(text) > TEXT_LIMIT:
+            return error_response(413, f"Use no more than {TEXT_LIMIT:,} characters for item text.")
+        if sum([bool(text.strip()), bool(url.strip()), pdf is not None]) != 1 or not source.strip():
+            return error_response(422, "Provide a claimed source and exactly one text, URL, or PDF.")
+
+        upload_scan = None
+        if pdf is not None:
+            if (pdf.content_type or "").split(";", 1)[0].strip().lower() != "application/pdf":
+                return error_response(415, "Upload a PDF with the application/pdf content type.")
+            data, origin, media = pdf.file.read(BYTE_LIMIT + 1), None, "application/pdf"
+            if len(data) > BYTE_LIMIT:
+                return error_response(413, "Use a PDF of at most 3 MiB.")
+            if not data.startswith(b"%PDF-"):
+                return error_response(415, "Upload a valid PDF file.")
+            try:
+                upload_scan = scan(data, media)
+            except ValueError as exc:
+                LOG.warning("PDF upload rejected (%s)", type(exc).__name__)
+                return error_response(422, "Use a readable, unencrypted PDF of at most 40 pages.")
+        elif url.strip():
+            try:
+                data, origin, media = download(url.strip())
+            except UnsafeURL as exc:
+                return error_response(400, str(exc))
+            except DocumentTooLarge:
+                return error_response(413, "The source document exceeds 3 MiB.")
+            except (ValueError, OSError, URLFetchError) as exc:
+                LOG.warning("Source document fetch failed (%s)", type(exc).__name__)
+                return error_response(422, "Source could not be retrieved.")
+        else:
+            data, origin, media = text.encode(), None, "text/plain"
+
         def trace():
             usage = AnalysisUsage()
             try:
-                if sum([bool(text.strip()), bool(url.strip()), pdf is not None]) != 1 or not source.strip():
-                    raise ValueError("Provide a claimed source and exactly one text, HTTPS URL, or PDF")
-                if pdf is not None:
-                    data, origin, media = pdf.file.read(BYTE_LIMIT + 1), None, "application/pdf"
-                elif url.strip():
-                    data, origin, media = download(url.strip())
-                else:
-                    data, origin, media = text.encode(), None, "text/plain"
                 yield event("ingest", message=f"Received {len(data):,} bytes.")
                 try:
-                    cleaned, flags = scan(data, media)
+                    cleaned, flags = upload_scan if upload_scan is not None else scan(data, media)
                 except ScanRejected as exc:
                     yield event("scan", message="Document rejected during scan.", flags=exc.flags)
-                    raise
+                    yield event("error", message="Use a document with readable text within the size limits.")
+                    return
                 yield event("scan", message="Hidden-text scan complete.", flags=flags)
                 document = desk.store.put_document(source.strip(), origin, cleaned)
                 tier_label = "Tier 3 · Untrusted" if document.tier == 3 else f"Tier {document.tier}"
@@ -362,10 +401,8 @@ def create_app(desk=None):
                 yield event("forecast", message=message, before=before["forecasts"], after=after["forecasts"])
                 yield event("portfolio", message="Paper allocation recalculated.", before=before["portfolio"],
                             after=after["portfolio"])
-            except (ValueError, OSError, URLFetchError, httpx.HTTPError) as exc:
-                yield event("error", message=str(exc) if isinstance(exc, ValueError) else "Source could not be retrieved.")
-            except Exception:
-                LOG.exception("Item processing failed")
+            except Exception as exc:
+                LOG.warning("Item processing failed (%s)", type(exc).__name__)
                 yield event("error", message="Item processing failed.")
             finally:
                 if pdf:
@@ -383,4 +420,5 @@ app = create_app()
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "3000")))
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "3000")),
+                proxy_headers=bool(os.getenv("FORWARDED_ALLOW_IPS")), access_log=False)

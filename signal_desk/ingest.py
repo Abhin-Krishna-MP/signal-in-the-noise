@@ -3,6 +3,7 @@ import json
 import logging
 import socket
 from pathlib import Path
+from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import certifi
@@ -12,69 +13,116 @@ import urllib3
 from .market import UNIVERSE
 from .scanner import BYTE_LIMIT, scan
 from .schemas import Extractions
-from .provenance import tier_for
 
 LOG = logging.getLogger(__name__)
 BSE = "https://api.bseindia.com/BseIndiaAPI/api/AnnSubCategoryGetData/w"
 
+CONNECT_TIMEOUT = 4
+READ_TIMEOUT = 6
+FETCH_TIMEOUT = 12
+MAX_REDIRECTS = 3
+PUBLIC_URL_MESSAGE = "Use a public HTTP or HTTPS URL."
+
+
+class UnsafeURL(ValueError):
+    def __init__(self):
+        super().__init__(PUBLIC_URL_MESSAGE)
+
+
+class DocumentTooLarge(ValueError):
+    pass
+
+
 def valid_url(url):
-    parsed = urlsplit(url)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None
-            or parsed.port not in (None, 443) or "." not in parsed.hostname
-            or parsed.hostname.endswith((".local", ".internal", ".localhost"))):
-        raise ValueError("Use a public HTTPS URL")
-    return parsed
+    if any(ord(char) < 32 or char == "\\" for char in url):
+        raise UnsafeURL()
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+        host = (parsed.hostname or "").rstrip(".")
+        if (parsed.scheme not in {"http", "https"} or not host or "%" in host
+                or parsed.username is not None or parsed.password is not None
+                or port not in (None, 443 if parsed.scheme == "https" else 80)
+                or ("." not in host and ":" not in host)
+                or host.endswith((".local", ".internal", ".localhost"))):
+            raise UnsafeURL()
+        return parsed
+    except ValueError:
+        raise UnsafeURL() from None
+
+
+def global_address(value):
+    address = ipaddress.ip_address(value)
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.sixtofour or address.teredo or address.scope_id:
+            return False
+        address = address.ipv4_mapped or address
+    return (address.is_global and not (address.is_loopback or address.is_private or address.is_link_local
+                                      or address.is_multicast or address.is_reserved or address.is_unspecified))
 
 
 def public_endpoint(url):
     parsed = valid_url(url)
-    addresses = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
-    if not addresses or any(not ipaddress.ip_address(row[4][0]).is_global for row in addresses):
-        raise ValueError("Use a public HTTPS URL")
+    port = 443 if parsed.scheme == "https" else 80
+    try:
+        host = parsed.hostname.encode("idna").decode("ascii")
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not addresses or any(not global_address(row[4][0]) for row in addresses):
+            raise UnsafeURL()
+    except (OSError, ValueError):
+        raise UnsafeURL() from None
     return parsed, addresses[0][4][0]
 
 
 def download(url):
-    for _ in range(4):
-        parsed = valid_url(url)
-        if tier_for(parsed.hostname) <= 2 or parsed.hostname in {"github.com", "raw.githubusercontent.com"}:
-            # Exact publisher hosts can use the inherited Cloud proxy, which performs DNS resolution.
-            with httpx.stream("GET", url, timeout=12, headers={"Accept-Encoding": "identity"}) as response:
-                if response.is_redirect and response.headers.get("Location"):
-                    url = urljoin(url, response.headers["Location"])
-                    continue
-                if response.status_code != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
-                    raise ValueError("Source URL did not return a readable public document")
-                data = bytearray()
-                for chunk in response.iter_raw():
-                    data.extend(chunk)
-                    if len(data) > BYTE_LIMIT:
-                        raise ValueError("Document exceeds 3 MiB")
-                return bytes(data), url, response.headers.get("Content-Type", "")
+    deadline = monotonic() + FETCH_TIMEOUT
+    for hop in range(MAX_REDIRECTS + 1):
         parsed, address = public_endpoint(url)
-        # Pin direct connections to the validated address while preserving the hostname for TLS.
-        pool = urllib3.HTTPSConnectionPool(address, server_hostname=parsed.hostname,
-                                          assert_hostname=parsed.hostname, ca_certs=certifi.where())
+        hostname = parsed.hostname.encode("idna").decode("ascii")
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        if parsed.scheme == "https":
+            pool = urllib3.HTTPSConnectionPool(address, server_hostname=hostname.rstrip("."),
+                                              assert_hostname=hostname.rstrip("."), ca_certs=certifi.where())
+        else:
+            pool = urllib3.HTTPConnectionPool(address)
         response = None
         try:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Document fetch timed out")
             path = parsed.path or "/"
             if parsed.query:
                 path += "?" + parsed.query
-            response = pool.request("GET", path, headers={"Host": parsed.hostname, "Accept-Encoding": "identity"},
+            response = pool.request("GET", path, headers={"Host": host, "Accept-Encoding": "identity"},
                                     redirect=False, retries=False, preload_content=False,
-                                    timeout=urllib3.Timeout(total=12))
+                                    timeout=urllib3.Timeout(total=remaining, connect=CONNECT_TIMEOUT, read=READ_TIMEOUT))
             if response.status in {301, 302, 303, 307, 308} and response.headers.get("Location"):
+                if hop >= MAX_REDIRECTS:
+                    raise UnsafeURL()
                 url = urljoin(url, response.headers["Location"])
                 continue
             if response.status != 200 or response.headers.get("Content-Encoding", "identity") != "identity":
                 raise ValueError("Source URL did not return a readable public document")
-            data = response.read(BYTE_LIMIT + 1)
-            return data, url, response.headers.get("Content-Type", "")
+            length = response.headers.get("Content-Length", "0")
+            if length.isascii() and length.isdecimal():
+                size = length.lstrip("0") or "0"
+                if len(size) > len(str(BYTE_LIMIT)) or int(size) > BYTE_LIMIT:
+                    raise DocumentTooLarge()
+            data = bytearray()
+            while True:
+                if monotonic() >= deadline:
+                    raise TimeoutError("Document fetch timed out")
+                chunk = response.read1(min(64 * 1024, BYTE_LIMIT + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > BYTE_LIMIT:
+                    raise DocumentTooLarge()
+            return bytes(data), url, response.headers.get("Content-Type", "")
         finally:
-            if response:
+            if response is not None:
                 response.close()
             pool.close()
-    raise ValueError("Too many redirects")
 
 
 def cached_filings(store, path):

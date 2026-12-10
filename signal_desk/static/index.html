@@ -36,22 +36,22 @@
           <legend>Input type</legend>
           <div class="segments">
             <input id="mode-text" type="radio" name="mode" value="text" checked aria-describedby="mode-help"><label for="mode-text">Text</label>
-            <input id="mode-url" type="radio" name="mode" value="url" aria-describedby="mode-help"><label for="mode-url">HTTPS URL</label>
+            <input id="mode-url" type="radio" name="mode" value="url" aria-describedby="mode-help"><label for="mode-url">Web URL</label>
             <input id="mode-pdf" type="radio" name="mode" value="pdf" aria-describedby="mode-help"><label for="mode-pdf">PDF</label>
           </div>
           <p id="mode-help" class="field-help">Choose how to submit one evidence item.</p>
         </fieldset>
         <div class="field" data-mode="text">
           <label for="text">Item text <span class="required" aria-hidden="true">(required)</span></label>
-          <textarea id="text" name="text" rows="4" maxlength="250000" required aria-describedby="text-help text-count text-error"></textarea>
-          <p id="text-help" class="field-help">Paste up to 250,000 characters.</p>
+          <textarea id="text" name="text" rows="4" maxlength="20000" required aria-describedby="text-help text-count text-error"></textarea>
+          <p id="text-help" class="field-help">Paste up to 20,000 characters.</p>
           <p id="text-count" class="counter"></p>
           <p id="text-error" class="error" hidden></p>
         </div>
         <div class="field" data-mode="url" hidden>
-          <label for="url">Public HTTPS URL <span class="required" aria-hidden="true">(required)</span></label>
-          <input id="url" name="url" type="url" disabled required aria-describedby="url-help url-error">
-          <p id="url-help" class="field-help">Enter a public document address that starts with https://.</p>
+          <label for="url">Public web URL <span class="required" aria-hidden="true">(required)</span></label>
+          <input id="url" name="url" type="url" maxlength="2048" disabled required aria-describedby="url-help url-error">
+          <p id="url-help" class="field-help">Enter a public HTTP or HTTPS document address.</p>
           <p id="url-error" class="error" hidden></p>
         </div>
         <div class="field" data-mode="pdf" hidden>

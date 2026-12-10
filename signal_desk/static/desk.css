@@ -253,15 +253,18 @@ legend { padding: 0; font-weight: 650; }
 #verdict:not(:empty) { padding: .7rem; border: 1px solid var(--line); border-radius: .55rem; }
 table:has(thead th:nth-child(4)) { min-inline-size: 25rem; }
 td .button-link { white-space: normal; }
-.allocation-bar { display: flex; min-height: 2rem; border: 1px solid var(--control-line); border-radius: .5rem; overflow: hidden; }
-.allocation-bar span { flex-basis: 0; }
-.equity-segment { background: var(--accent); border-inline-end: 1px solid var(--panel); }
-.equity-segment:nth-child(even) { background: var(--index-line); }
-.cash-segment { background: var(--info-surface); border-inline-end: 1px solid var(--control-line); }
+.allocation-bar { display: block; width: 100%; height: 2rem; border: 1px solid var(--control-line); border-radius: .5rem; overflow: hidden; }
+.equity-segment { fill: var(--accent); stroke: var(--panel); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.equity-segment:nth-child(even) { fill: var(--index-line); }
+.cash-segment { fill: var(--info-surface); stroke: var(--control-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .weight-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); gap: .35rem 1rem; padding-inline-start: 1rem; }
 .score-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem; }
-.score-ring { display: grid; place-items: center; width: 8rem; aspect-ratio: 1; border-radius: 50%; background: conic-gradient(var(--accent) var(--rate), var(--line) 0); }
-.score-ring strong { display: grid; place-items: center; width: 6.3rem; aspect-ratio: 1; border-radius: 50%; background: var(--panel); font-size: 1.45rem; }
+.score-ring { display: grid; place-items: center; width: 8rem; aspect-ratio: 1; }
+.score-ring svg, .score-ring strong { grid-area: 1 / 1; }
+.score-ring svg { width: 100%; transform: rotate(-90deg); fill: none; stroke-width: 12; }
+.score-track { stroke: var(--line); }
+.score-fill { stroke: var(--accent); }
+.score-ring strong { font-size: 1.45rem; }
 .score-category p { margin: .4rem 0 .15rem; }
 progress { width: 100%; accent-color: var(--accent); }
 .empty-state { padding: 1.25rem; }

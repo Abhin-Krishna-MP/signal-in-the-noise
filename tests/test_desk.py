@@ -197,10 +197,11 @@ def test_provider_failure_is_logged_redacted_and_excluded(desk, monkeypatch, cap
     trace = frames(response)
     reason = (trace["extraction"]["message"] if role == "extract"
               else trace["verification"]["decisions"][0]["reason"])
-    assert "HTTP 400: Invalid schema for [REDACTED]" in reason
+    assert "HTTP 400: Provider rejected the request" in reason
+    assert "Invalid schema" not in response.text
     assert "provider diagnostic marker" not in response.text
     assert "ClientError status=400" in caplog.text
-    assert "body=" in caplog.text and "provider diagnostic marker" in caplog.text
+    assert "provider diagnostic marker" not in caplog.text
     assert secret not in caplog.text and secret not in response.text
     assert trace["forecast"]["message"] == "LLM unavailable. Item excluded from forecasts."
     assert trace["forecast"]["before"] == trace["forecast"]["after"]
@@ -239,5 +240,5 @@ def test_risk_and_source_checks():
     assert optimize(forecast, None).cash == 1
     assert tier_for("ril.com.evil.example") == 3
     assert scan(b"<html><!-- secret --><p>Visible</p></html>")[0] == "Visible"
-    with pytest.raises(ValueError, match="public HTTPS URL"):
+    with pytest.raises(ValueError, match="public HTTP or HTTPS URL"):
         public_endpoint("https://127.0.0.1/")

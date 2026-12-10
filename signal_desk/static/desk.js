@@ -28,7 +28,10 @@ function evidenceLink(text, id, span, name = text) {
 
 async function request(path, options) {
   const response = await fetch(path, options);
-  if (!response.ok) throw new Error("Request failed (" + response.status + ").");
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(typeof result?.message === "string" ? result.message : "Request failed (" + response.status + ").");
+  }
   return response;
 }
 
@@ -71,7 +74,8 @@ async function openEvidence(id, span, trigger) {
       const highlight = node("mark", characters.slice(start, end).join(""));
       highlight.id = "cite-highlight";
       highlight.tabIndex = 0;
-      body.replaceChildren(characters.slice(0, start).join(""), highlight, characters.slice(end).join(""));
+      body.replaceChildren(document.createTextNode(characters.slice(0, start).join("")), highlight,
+        document.createTextNode(characters.slice(end).join("")));
       jump.hidden = false;
     } else {
       body.textContent = evidence.text;
@@ -247,13 +251,15 @@ function allocationRows(portfolio) {
 function allocationBreakdown(portfolio) {
   const panel = node("section", undefined, "panel");
   panel.append(node("h2", "Allocation breakdown"));
-  const bar = node("div", undefined, "allocation-bar");
-  bar.setAttribute("aria-hidden", "true");
+  const bar = svg("svg", { viewBox: "0 0 100 10", preserveAspectRatio: "none",
+    class: "allocation-bar", "aria-hidden": "true" });
   const list = node("ul", undefined, "weight-list");
+  let start = 0;
   for (const [name, weight] of allocationRows(portfolio).sort((a, b) => b[1] - a[1])) {
-    const segment = node("span", undefined, name === "Cash" ? "cash-segment" : "equity-segment");
-    segment.style.flexGrow = weight;
-    bar.append(segment);
+    const width = weight * 100;
+    if (width > 0) bar.append(svg("rect", { x: start, width, height: 10,
+      class: name === "Cash" ? "cash-segment" : "equity-segment" }));
+    start += width;
     list.append(node("li", name + " · " + percent(weight)));
   }
   panel.append(bar, list);

@@ -142,7 +142,7 @@ class Market:
                     if len(closes) < MIN_HISTORY:
                         raise ValueError("Insufficient live history")
                 except Exception as exc:
-                    LOG.warning("Live fetch failed for %s (%s: %s)", ticker, type(exc).__name__, exc)
+                    LOG.warning("Live fetch failed for %s (%s)", ticker, type(exc).__name__)
                 else:
                     try:
                         self.store.cache_prices(ticker, closes)

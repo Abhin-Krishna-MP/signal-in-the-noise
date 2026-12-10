@@ -39,37 +39,15 @@ def redact_credentials(text, key):
     return re.sub(r"(?:AIza[\w-]{30,}|sk-ant-[\w-]{12,})", "[REDACTED]", text)
 
 
-def provider_error(exc, key):
-    """Read the provider's error without exposing request headers or credentials."""
+def provider_error(exc):
+    """Keep provider diagnostics to a status and exception type."""
     response = getattr(exc, "response", None)
     status = getattr(exc, "code", None) or getattr(response, "status_code", None)
-    details = getattr(exc, "details", None)
-    body = response.text if response is not None else ""
-    if not body and details:
-        body = json.dumps(details, ensure_ascii=False)
-    message = getattr(exc, "message", None)
-    if not message and body:
-        try:
-            payload = json.loads(body)
-            error = payload.get("error", payload) if isinstance(payload, dict) else {}
-            message = error.get("message") if isinstance(error, dict) else None
-        except ValueError:
-            message = body if not body.lstrip().startswith("<") else None
-
-    detail = redact_credentials(str(exc), key)
-    safe_message = re.sub(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", " ",
-                          redact_credentials(str(message or ""), key))
-    safe_message = " ".join(safe_message.split())
-    if status:
-        reason = f"HTTP {status}: {safe_message or 'Provider rejected the request'}"
-    elif isinstance(exc, (httpx.TimeoutException, httpx2.TimeoutException)):
-        reason = "Provider request timed out"
-    else:
-        reason = f"{type(exc).__name__}: could not reach the provider"
-    if len(reason) > 220:
-        first_sentence = reason.partition(". ")[0]
-        reason = first_sentence if len(first_sentence) <= 220 else reason[:219].rstrip() + "…"
-    return status, detail, redact_credentials(body, key), reason
+    if isinstance(status, int):
+        return status, f"HTTP {status}: Provider rejected the request"
+    if isinstance(exc, (httpx.TimeoutException, httpx2.TimeoutException)):
+        return None, "Provider request timed out"
+    return None, "Could not reach the provider"
 
 
 def gemini_schema(schema):
@@ -192,9 +170,9 @@ class LLM:
                 else:
                     raw, inputs, outputs = self._anthropic(prompt, spec, model)
             except (errors.APIError, httpx.HTTPError, httpx2.HTTPError) as exc:
-                status, detail, body, reason = provider_error(exc, self.key)
-                LOG.warning("LLM request failed provider=%s role=%s error=%s status=%s detail=%r body=%r",
-                            self.provider, role, type(exc).__name__, status, detail, body)
+                status, reason = provider_error(exc)
+                LOG.warning("LLM request failed provider=%s role=%s error=%s status=%s",
+                            self.provider, role, type(exc).__name__, status)
                 if transient < 2 and (status == 429 or isinstance(status, int) and 500 <= status < 600):
                     time.sleep(2 ** transient)
                     transient += 1

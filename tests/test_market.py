@@ -69,7 +69,7 @@ def test_failed_live_stock_fetch_uses_snapshot(tmp_path, monkeypatch, caplog):
     assert histories[market.BENCHMARK].source == market.LIVE_SOURCE
     assert histories[STOCK].source == market.SNAPSHOT_SOURCE
     assert histories[STOCK].closes == snapshot["closes"]
-    assert f"Live fetch failed for {STOCK} (RuntimeError: rate limited)" in caplog.text
+    assert f"Live fetch failed for {STOCK} (RuntimeError)" in caplog.text
     assert f"Cache miss for {STOCK}" in caplog.text
 
 

@@ -21,8 +21,19 @@ function renderSummary(categories) {
   const count = passed(results);
   const ratio = total ? count / total : 0;
   const ring = element("div", "", "score-ring");
-  ring.style.setProperty("--rate", rate.format(ratio));
-  ring.append(element("strong", rate.format(ratio)));
+  const ns = "http://www.w3.org/2000/svg";
+  const graphic = document.createElementNS(ns, "svg");
+  graphic.setAttribute("viewBox", "0 0 100 100");
+  graphic.setAttribute("aria-hidden", "true");
+  for (const className of ["score-track", "score-fill"]) {
+    const circle = document.createElementNS(ns, "circle");
+    for (const [name, value] of Object.entries({ cx: 50, cy: 50, r: 44, pathLength: 100, class: className })) {
+      circle.setAttribute(name, value);
+    }
+    if (className === "score-fill") circle.setAttribute("stroke-dasharray", (ratio * 100) + " 100");
+    graphic.append(circle);
+  }
+  ring.append(graphic, element("strong", rate.format(ratio)));
   const numbers = element("div");
   numbers.append(element("h2", "Test summary"), element("p", count + " of " + total + " passed"),
     element("p", results.filter((item) => item.result === "FAIL").length + " failed", "muted"));

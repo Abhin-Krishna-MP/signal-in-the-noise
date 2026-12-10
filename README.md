@@ -11,7 +11,7 @@ An Indian equities research desk that estimates whether stocks will beat the Nif
 ### How judges can test it
 
 1. Open **Inject an item**.
-2. Choose **Text**, **HTTPS URL**, or **PDF** and supply the item. Enter its **Claimed source**.
+2. Choose **Text**, **Web URL**, or **PDF** and supply the item. Enter its **Claimed source**.
 3. Click **Run evidence check**.
 4. Read the stage-by-stage trace and open the citation links to inspect the source text. On a completed check, compare the before/after forecast and paper allocation tables. An excluded item can leave both tables unchanged.
 
@@ -144,7 +144,7 @@ The deterministic optimizer sorts names by published probability, breaking ties 
 | --- | --- | --- | --- |
 | Yahoo Finance via yfinance | Adjusted daily closes for the 15 stocks and Nifty 50. The evidence refresh also requests selected news titles, summaries, and links for three stocks. | yfinance describes the Yahoo Finance API as intended for personal use. Review applicable terms before reusing or redistributing data. [yfinance notice](https://github.com/ranaroussi/yfinance#readme), [Yahoo terms](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) | Each ticker tries live data, then fresh or stale SQLite cache, then a checked-in snapshot. **LIVE** indicates today's session bar or a recent successful full fetch. **DELAYED** and **SNAPSHOT** show the latest close date. Forecasts use the last common close. The stale-data banner uses close dates. |
 | BSE corporate announcements | On-demand company names, subjects, headlines, and attachment links when provided. | The refresh processes up to 10 rows from the response. Check BSE's applicable site terms before reuse. [BSE announcements](https://www.bseindia.com/corporates/ann.html), [BSE filing guidance](https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=b31c397f-ad57-44d7-a9f4-1d52f0819e7e&id=20230630-12#page=98) | Evidence records when the desk first stored the item. Consult BSE for the publication date. |
-| User-supplied text, public HTTPS URLs, or PDFs | Submitted evidence, cleaned text, and source links for URL submissions. | The scanner accepts up to 3 MiB and 250,000 readable characters, with up to 40 pages for an unencrypted PDF. Submit material you have permission to share with the configured model provider. [Ingest](signal_desk/ingest.py), [scanner](signal_desk/scanner.py) | Evidence has a first-stored timestamp. Market-moving confirmation dates must come from the quoted source. |
+| User-supplied text, public web URLs, or PDFs | Submitted evidence, cleaned text, and source links for HTTPS submissions. Plain HTTP evidence remains untrusted. | Pasted text is limited to 20,000 characters. URL responses and PDFs are limited to 3 MiB, and PDFs must be unencrypted with up to 40 pages. Submit public material you have permission to share with the configured provider. [Ingest](signal_desk/ingest.py), [scanner](signal_desk/scanner.py) | Evidence has a first-stored timestamp. Market-moving confirmation dates must come from the quoted source. |
 | Local filings | Text extracted from PDFs placed in `data/filings/`, with optional source and URL metadata from a sibling JSON file. | Supply filings you are permitted to cache. The repository ships without third-party filing PDFs. [Local filings guide](data/filings/README.md) | The desk stores filings during a refresh. Refer to the original filing for its publication date. |
 | Upstox | No Upstox data is used or displayed. | Upstox market data is for private use under its API policy, which prohibits redistribution. [Upstox API usage policy](https://upstox.com/developer/api-documentation/api-usage-policy/) | No Upstox timestamps are shown. |
 
@@ -170,7 +170,7 @@ Run these commands from the repository root with Python 3.11.
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 test -f .env || cp .env.example .env
 "${EDITOR:-vi}" .env
 ```
@@ -180,7 +180,7 @@ For Gemini, set `LLM_PROVIDER` to `gemini` and enter your own `GEMINI_API_KEY` i
 ```sh
 python scripts/refresh_snapshots.py
 python -m pytest -q
-python -m uvicorn signal_desk.app:app --host 0.0.0.0 --port 3000
+python -m uvicorn signal_desk.app:app --host 0.0.0.0 --port 3000 --no-access-log
 ```
 
 Open [the local dashboard](http://localhost:3000) or [the local scorecard](http://localhost:3000/scorecard). `GET /health` checks that the server is responding. You can skip the snapshot refresh to use the checked-in files. A failed download, including a download that ends before the existing snapshot, preserves the existing file.
@@ -192,7 +192,7 @@ docker build -t signal-in-the-noise .
 docker run --rm -p 3000:3000 --env-file .env -v signal-desk:/app/.runtime signal-in-the-noise
 ```
 
-The image includes the checked-in price snapshots and starts the Python app on `0.0.0.0` using `PORT`. For a hosted Docker service, use `/health` as the health check path. Mount persistent storage at `/app/.runtime` if you want to keep SQLite evidence, forecasts, and caches across restarts.
+The image includes the checked-in price snapshots and starts the Python app on `0.0.0.0` using `PORT`. The container health check uses `/health`. Mount persistent storage at `/app/.runtime` to keep SQLite evidence, forecasts, and caches across restarts. The runtime UID and GID are both `10001`. Existing disks and SQLite files must be writable by that account.
 
 #### Gemini deployment environment variables
 
@@ -216,6 +216,16 @@ npm ci
 npx playwright install chromium
 npm run test:a11y
 ```
+
+## Security
+
+- The frontend renders API and user strings with text nodes and DOM builders. The server sets a same-origin Content Security Policy, frame denial, `nosniff`, a no-referrer policy, and denies camera, microphone, and geolocation access. Interactive API documentation is disabled. The OpenAPI schema remains available.
+- The evidence endpoint limits the raw request body to 3 MiB plus 64 KiB of form overhead before parsing, pasted text to 20,000 characters, and a PDF upload to 3 MiB. Uploaded PDFs require the PDF media type and magic bytes. Each application process accepts up to 10 evidence requests per client IP per minute and returns `429` with `Retry-After` above that limit.
+- URL fetching connects directly to a validated public DNS address and repeats validation after each redirect, including for allowlisted publishers. It allows standard HTTP and HTTPS ports, follows at most three redirects, uses connection and read timeouts, caps returned bytes, and forwards no caller credentials. Publisher access requires direct public DNS and network connectivity from the deployment.
+- Cross-origin browser writes are rejected and no cross-origin CORS permissions are granted. FastAPI debug mode is off. Errors return safe messages while operational logs record exception types and provider statuses. Missing model credentials trigger a startup warning without exposing a key. Keep provider credentials in deployment secrets or the ignored local `.env`.
+- The production Docker image runs as a non-root user with a health check and without development packages, a copied `.env`, or reload mode. Runtime and test dependencies are pinned separately. The December 10, 2026 audit of both sets reported **no known vulnerabilities** using `pip-audit --disable-pip --no-deps -r requirements-dev.txt`.
+
+See [SECURITY.md](SECURITY.md) for the threat model, proxy configuration, and private vulnerability reporting.
 
 ## Limitations and known issues
 

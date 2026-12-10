@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { mkdir, mkdtemp, rm } = require("node:fs/promises");
+const { mkdir, mkdtemp, readFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { after, before, test } = require("node:test");
@@ -53,18 +53,26 @@ after(async () => {
 });
 
 async function openDesk(page) {
+  await page.addInitScript(() => {
+    window.policyViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      window.policyViolations.push(event.violatedDirective);
+    });
+  });
   await page.goto(baseURL);
   await page.locator("#cards .card").first().waitFor();
 }
 
 async function scan(page, view, theme) {
   assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
-  await page.addScriptTag({ path: axePath });
+  // Evaluate the test runner through Playwright so the page keeps its production CSP.
+  await page.evaluate(await readFile(axePath, "utf8"));
   const issues = await page.evaluate(async () => {
     const { violations } = await window.axe.run({ rules: { "target-size": { enabled: true } } });
     return violations.map(({ id, nodes }) => ({ id, targets: nodes.map(({ target }) => target) }));
   });
   const count = issues.reduce((total, issue) => total + issue.targets.length, 0);
+  assert.deepEqual(await page.evaluate(() => window.policyViolations), [], "Page triggered a CSP violation");
   console.log(`${theme} ${view}: ${issues.length} rules, ${count} affected elements`);
   return issues;
 }
@@ -224,7 +232,7 @@ test("keyboard navigation, validation, failure announcements, and citation focus
     assert.ok(await page.getByLabel("PDF file").isVisible());
     assert.ok(await page.locator("#text").isDisabled());
     await page.locator('label[for="mode-url"]').click();
-    assert.ok(await page.getByLabel("Public HTTPS URL").isVisible());
+    assert.ok(await page.getByLabel("Public web URL").isVisible());
     await page.locator('label[for="mode-text"]').click();
     await page.getByLabel("Item text").fill("This is an accessibility test document.");
 
