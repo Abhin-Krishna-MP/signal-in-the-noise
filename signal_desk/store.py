@@ -140,6 +140,18 @@ class Store:
         event_id = self.append(db, "forecast", forecast.model_dump(mode="json"))
         db.execute("INSERT OR REPLACE INTO active_forecasts VALUES (?, ?)", (forecast.ticker, event_id))
 
+    def activate_on_date(self, db, ticker, day):
+        row = db.execute("""
+            SELECT id FROM forecast_events
+            WHERE kind = 'forecast'
+              AND json_extract(payload, '$.ticker') = ?
+              AND json_extract(payload, '$.as_of') = ?
+            ORDER BY id DESC LIMIT 1
+        """, (ticker, day)).fetchone()
+        if row:
+            db.execute("INSERT OR REPLACE INTO active_forecasts VALUES (?, ?)", (ticker, row["id"]))
+        return row is not None
+
 
 def valid_chain(events):
     previous = "0" * 64

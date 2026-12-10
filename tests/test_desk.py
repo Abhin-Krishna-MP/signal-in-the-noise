@@ -18,8 +18,9 @@ from signal_desk import app as service
 from signal_desk.app import Desk, create_app
 from signal_desk.ingest import Extractor, public_endpoint, scan
 from signal_desk.llm import LLM
-from signal_desk.market import BENCHMARK, UNIVERSE, History, Market
+from signal_desk.market import BENCHMARK, UNIVERSE, History, Market, common_prices
 from signal_desk.portfolio import optimize
+from signal_desk.quant import estimate
 from signal_desk.schemas import Claim, Extraction, Forecast
 from signal_desk.store import Store, tier_for, valid_chain
 
@@ -58,25 +59,58 @@ def test_offline_dashboard_and_backtest(desk):
     assert all(item["forecasts"] > 0 and 0 <= item["brier"] <= 1 for item in results["results"].values())
 
 
-def test_dashboard_includes_older_snapshots_and_missing_tickers(desk, monkeypatch):
+def test_dashboard_aligns_forecasts_with_up_to_three_missing_sessions(desk, monkeypatch):
     histories = desk.market.histories()
     older, missing = "AXISBANK.NS", "CIPLA.NS"
-    history = histories[older]
-    last_day = history.last_date.isoformat()
-    histories[older] = replace(history, closes={day: close for day, close in history.closes.items() if day < last_day})
+    full_history = histories[older]
+    benchmark = histories[BENCHMARK]
+    sessions = sorted(benchmark.closes)
     histories.pop(missing)
     monkeypatch.setattr(desk.market, "histories", lambda: histories)
+    client = TestClient(create_app(desk))
+    first_forecast = None
 
-    response = TestClient(create_app(desk)).get("/api/desk")
+    for gap in (0, 1, 3, 4, 0):
+        day = sessions[-1 - gap]
+        fallback = replace(full_history, closes={d: close for d, close in full_history.closes.items() if d <= day})
+        histories[older] = fallback
+        desk.refresh_time = None
+        response = client.get("/api/desk")
+        assert response.status_code == 200
+        state = response.json()
+        assert set(state["prices"]) == set(UNIVERSE)
+        assert state["prices"][missing] is None
+        assert state["prices"][older] == {"as_of": day, "close": fallback.closes[day],
+                                         "badge": f"SNAPSHOT as of {day}"}
+        forecasts = {row["ticker"]: row for row in state["forecasts"]}
+        assert missing not in forecasts
+        if gap == 4:
+            assert older not in forecasts
+            continue
+        forecast = forecasts[older]
+        assert forecast["as_of"] == day
+        aligned_benchmark = replace(benchmark, closes={d: close for d, close in benchmark.closes.items() if d <= day})
+        _, stock, index = common_prices(fallback, aligned_benchmark)
+        assert forecast["quant_probability"] == pytest.approx(estimate(stock, index))
+        for doc_id in forecast["price_doc_ids"]:
+            assert f"closing value on {day}:" in client.get(f"/api/evidence/{doc_id}").json()["text"]
+        if gap == 0:
+            if first_forecast:
+                assert forecast == first_forecast
+            first_forecast = forecast
 
-    assert response.status_code == 200
-    state = response.json()
-    assert set(state["prices"]) == set(UNIVERSE)
-    assert state["prices"][missing] is None
-    fallback = histories[older]
-    day = fallback.last_date.isoformat()
-    assert state["prices"][older] == {"as_of": day, "close": fallback.closes[day], "badge": fallback.badge}
-    assert {row["ticker"] for row in state["forecasts"]} == set(UNIVERSE) - {older, missing}
+
+def test_dashboard_rejects_forecast_when_benchmark_is_four_sessions_behind(desk, monkeypatch):
+    histories = desk.market.histories()
+    benchmark = histories[BENCHMARK]
+    sessions = sorted(benchmark.closes)
+    histories[BENCHMARK] = replace(benchmark, closes={day: benchmark.closes[day] for day in sessions[:-4]})
+    monkeypatch.setattr(desk.market, "histories", lambda: histories)
+
+    state = TestClient(create_app(desk)).get("/api/desk").json()
+
+    assert state["forecasts"] == []
+    assert all(state["prices"].values())
 
 
 def test_dashboard_staleness_uses_close_date(desk, monkeypatch):

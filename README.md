@@ -41,7 +41,7 @@ To check the configured models with a synthetic document and an empty response c
 | Yahoo Finance via yfinance | Adjusted daily closes for the 15 stocks and Nifty 50, plus selected news excerpts. | Yahoo Finance data is intended for personal use. Review the [yfinance notice](https://github.com/ranaroussi/yfinance#readme) and [Yahoo terms](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) before reuse or redistribution. | Live and cached histories carry retrieval time. Refreshed snapshots carry a UTC creation timestamp. Forecast dates and the seven-day stale-data banner use the dates of the closing prices. |
 | BSE announcements | Headline text and links fetched on demand from corporate announcements. | Review BSE's [website disclaimer and copyright terms](https://isesec.com/BSEDisclaimer.pdf) before reuse or redistribution. | The evidence timestamp records when the desk first fetched the item. Refer to BSE for the announcement's publication time. |
 
-The desk tries live yfinance, then fresh SQLite cache, then stale SQLite cache, then the snapshot files. Cache entries stay fresh for 15 minutes on weekdays from 09:15 to 15:30 IST and six hours outside that window. Offline mode starts at the cache. The bundled fallback files contain adjusted Yahoo Finance closes. Legacy snapshots with a date-only `as_of` value still load and display that date on the source badge.
+The desk tries live yfinance, then fresh SQLite cache, then stale SQLite cache, then the snapshot files. Cache entries stay fresh for 15 minutes on weekdays from 09:15 to 15:30 IST and six hours outside that window. Offline mode starts at the cache. Price badges show the date of the latest close for delayed and snapshot prices. Forecasts use the last common stock and Nifty 50 close when the two series show at most three trading sessions after that date.
 
 ## Refreshing data
 
@@ -51,7 +51,7 @@ From the repository root, after installing the dependencies, run the following c
 .venv/bin/python scripts/refresh_snapshots.py
 ```
 
-The script fetches about two years of daily prices per ticker, validates the latest completed close, and replaces each successful snapshot in `data/prices`. Failed tickers retain their previous files. The summary lists every ticker, and any failure produces a nonzero exit. Use `--output PATH` to refresh a separate directory and `SIGNAL_PRICE_SNAPSHOTS=PATH` to have the app read it.
+The script fetches about two years of daily prices per ticker, validates the latest completed close, and replaces each successful snapshot in `data/prices`. Failed downloads and downloads that end before the existing snapshot keep the previous file. The summary lists every ticker, and any failure produces a nonzero exit. Use `--output PATH` to refresh a separate directory and `SIGNAL_PRICE_SNAPSHOTS=PATH` to have the app read it.
 
 ## Research workflow
 

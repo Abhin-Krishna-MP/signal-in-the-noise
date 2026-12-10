@@ -49,7 +49,7 @@ def test_history_falls_back_per_ticker(tmp_path, monkeypatch):
     provider.history.assert_not_called()
     assert histories[STOCK].source == market.STALE_CACHE_SOURCE
     assert histories[STOCK].closes == stale
-    assert histories[STOCK].badge == "CACHED"
+    assert histories[STOCK].badge == "DELAYED, as of 2026-12-06"
     assert histories[market.BENCHMARK].closes == snapshot["closes"]
     assert histories[market.BENCHMARK].badge == "SNAPSHOT as of 2026-12-08"
 
@@ -71,6 +71,22 @@ def test_failed_live_stock_fetch_uses_snapshot(tmp_path, monkeypatch, caplog):
     assert histories[STOCK].closes == snapshot["closes"]
     assert f"Live fetch failed for {STOCK} (RuntimeError: rate limited)" in caplog.text
     assert f"Cache miss for {STOCK}" in caplog.text
+
+
+@pytest.mark.parametrize(("source", "last_day", "length", "minutes_ago", "expected"), [
+    (market.LIVE_SOURCE, "2026-12-08", 80, 1, "LIVE"),
+    (market.LIVE_SOURCE, "2026-12-08", 80, 15, "DELAYED, as of 2026-12-08"),
+    (market.LIVE_SOURCE, "2026-12-08", 79, 1, "DELAYED, as of 2026-12-08"),
+    (market.CACHE_SOURCE, "2026-12-08", 80, 1, "DELAYED, as of 2026-12-08"),
+    (market.STALE_CACHE_SOURCE, "2026-12-09", 80, 20, "LIVE"),
+    (market.SNAPSHOT_SOURCE, "2026-12-08", 80, 1, "SNAPSHOT as of 2026-12-08"),
+])
+def test_history_badge_uses_last_bar_and_fresh_full_fetch(monkeypatch, source, last_day, length, minutes_ago, expected):
+    monkeypatch.setattr(market, "now", lambda: INSTANT)
+    last_date = date.fromisoformat(last_day)
+    closes = {(last_date - timedelta(days=n)).isoformat(): 100.0 for n in range(length)}
+    fetched_at = (INSTANT - timedelta(minutes=minutes_ago)).isoformat()
+    assert market.History(closes, source, fetched_at).badge == expected
 
 
 @pytest.mark.parametrize(("hour", "minute", "minutes"), [(3, 44, 360), (3, 45, 15), (10, 0, 360)])
@@ -132,3 +148,17 @@ def test_failed_refresh_preserves_existing_snapshot(tmp_path, monkeypatch, capsy
     assert existing.read_bytes() == before
     assert not (tmp_path / f"{market.BENCHMARK}.json").exists()
     assert capsys.readouterr().out.count("FAILED") == 2
+
+
+def test_refresh_preserves_snapshot_when_download_loses_latest_close(tmp_path, monkeypatch, capsys):
+    existing = tmp_path / f"{STOCK}.json"
+    previous = '{"as_of":"2026-12-09","closes":{"2026-12-09":100}}'
+    existing.write_text(previous)
+    older = {"as_of": "2026-12-10", "closes": {"2026-12-08": 99.0}}
+    monkeypatch.setattr(refresh, "UNIVERSE", {STOCK: "Energy"})
+    monkeypatch.setattr(refresh.sys, "argv", ["refresh_snapshots.py", "--output", str(tmp_path)])
+    monkeypatch.setattr(refresh, "fetch_snapshot", Mock(return_value=older))
+
+    assert refresh.main() == 1
+    assert existing.read_text() == previous
+    assert "download ends on 2026-12-08; existing snapshot ends on 2026-12-09" in capsys.readouterr().err

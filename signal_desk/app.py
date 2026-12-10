@@ -18,7 +18,8 @@ from urllib3.exceptions import HTTPError as URLFetchError
 from .ingest import BYTE_LIMIT, Extractor, bse_announcements, cached_filings, download, scan
 from .llm import AnalysisUsage, LLM, LLMUnavailable, track_usage
 from .manipulation import CORROBORATION, EvidenceGate, event_types
-from .market import BENCHMARK, INDIA, UNIVERSE, Market, cache_ttl, common_prices, portfolio_reference
+from .market import (BENCHMARK, INDIA, MAX_REFRESH_AGE, MIN_HISTORY, UNIVERSE, Market, cache_ttl,
+                     common_prices, portfolio_reference)
 from .portfolio import optimize
 from .quant import HORIZON, backtest, estimate
 from .scanner import ScanRejected
@@ -27,6 +28,7 @@ from .store import Store, now, valid_chain
 
 LOG = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
+MAX_FORECAST_GAP = 3
 
 
 class Desk:
@@ -38,12 +40,13 @@ class Desk:
         self.filings = filings
         self.lock = threading.RLock()
         self.histories = {}
+        self.forecast_days = {}
         self.refresh_time = None
 
     def refresh(self):
         with self.lock:
             started = time.monotonic()
-            refresh_interval = min(cache_ttl(now()).total_seconds(), 1800)
+            refresh_interval = min(cache_ttl(now()), MAX_REFRESH_AGE).total_seconds()
             if self.refresh_time is not None and started - self.refresh_time < refresh_interval:
                 return
             histories = self.market.histories()
@@ -54,32 +57,50 @@ class Desk:
             price_documents = {}
             for ticker, history in histories.items():
                 day = max(history.closes)
-                text = (f"{ticker} closing value on {day}: {history.closes[day]:.4f}. "
-                        f"Source: {history.source}. Snapshot or retrieval time: {history.fetched_at}.")
-                price_documents[ticker] = self.store.put_document(history.source, history.url, text).id
+                price_documents[ticker, day] = self.price_document(ticker, history, day)
+            aligned = {}
+            for ticker in UNIVERSE.keys() & histories.keys():
+                history = histories[ticker]
+                days, stocks, index = common_prices(history, benchmark)
+                if len(days) < MIN_HISTORY:
+                    LOG.warning("Forecast skipped for %s: %s has %d consecutive common closes; need %d",
+                                ticker, history.source, len(days), MIN_HISTORY)
+                    continue
+                day = days[-1]
+                gap = sum(session > day for session in history.closes.keys() | benchmark.closes.keys())
+                if gap > MAX_FORECAST_GAP:
+                    LOG.warning("Forecast skipped for %s: last common close %s is %d trading sessions behind",
+                                ticker, day, gap)
+                    continue
+                if gap:
+                    LOG.info("Forecast for %s uses %s through %s, %d trading sessions behind",
+                             ticker, history.source, day, gap)
+                for symbol in (ticker, BENCHMARK):
+                    if (symbol, day) not in price_documents:
+                        price_documents[symbol, day] = self.price_document(symbol, histories[symbol], day)
+                aligned[ticker] = (day, stocks, index)
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 active = self.store.active(db)
-                benchmark_day = max(benchmark.closes)
-                for ticker in UNIVERSE.keys() & histories.keys():
-                    days, stocks, index = common_prices(histories[ticker], benchmark)
-                    if len(days) < 80:
-                        LOG.warning("Forecast skipped for %s: %s has %d consecutive closes through Nifty 50 session %s; need 80",
-                                    ticker, histories[ticker].source, len(days), benchmark_day)
-                        continue
-                    day = date.fromisoformat(days[-1])
+                for ticker, (day, stocks, index) in aligned.items():
                     existing = active.get(ticker)
-                    if existing and existing.as_of >= day:
+                    if existing and (existing.as_of.isoformat() == day or self.store.activate_on_date(db, ticker, day)):
                         continue
                     probability = estimate(stocks, index)
                     source = f"{histories[ticker].source} / {benchmark.source}"
-                    forecast = Forecast(ticker=ticker, as_of=day, issued_at=now(), history_source=source,
+                    forecast = Forecast(ticker=ticker, as_of=date.fromisoformat(day), issued_at=now(), history_source=source,
                                         quant_probability=probability, probability=min(.65, max(.35, probability)),
-                                        price_doc_ids=(price_documents[ticker], price_documents[BENCHMARK]))
+                                        price_doc_ids=(price_documents[ticker, day], price_documents[BENCHMARK, day]))
                     self.store.publish(db, forecast)
                 self.score(db, histories, benchmark)
             self.histories = histories
+            self.forecast_days = {ticker: day for ticker, (day, _, _) in aligned.items()}
             self.refresh_time = started
+
+    def price_document(self, ticker, history, day):
+        text = (f"{ticker} closing value on {day}: {history.closes[day]:.4f}. "
+                f"Source: {history.source}. Snapshot or retrieval time: {history.fetched_at}.")
+        return self.store.put_document(history.source, history.url, text).id
 
     def score(self, db, histories, benchmark):
         events = db.execute("SELECT id, kind, payload FROM forecast_events ORDER BY id").fetchall()
@@ -106,10 +127,11 @@ class Desk:
                                            "brier": (forecast.probability - outcome) ** 2,
                                            "quant_brier": (forecast.quant_probability - outcome) ** 2})
 
+    def active_forecasts(self, db):
+        return [row for row in self.store.active(db).values() if row.as_of.isoformat() == self.forecast_days.get(row.ticker)]
+
     def state(self, db):
-        as_of = max(self.histories[BENCHMARK].closes)
-        forecasts = [row for row in self.store.active(db).values() if row.as_of.isoformat() == as_of
-                     and row.ticker in self.histories and as_of in self.histories[row.ticker].closes]
+        forecasts = self.active_forecasts(db)
         forecasts.sort(key=lambda row: row.ticker)
         drawdown = portfolio_reference(self.histories[BENCHMARK])
         return {"forecasts": [row.model_dump(mode="json") for row in forecasts],
@@ -140,9 +162,7 @@ class Desk:
                 "INSERT OR IGNORE INTO evidence_processed VALUES (?)", (document.id,)
             ).rowcount
             if actionable and fresh:
-                for forecast in self.store.active(db).values():
-                    if forecast.as_of.isoformat() != max(self.histories[BENCHMARK].closes):
-                        continue
+                for forecast in self.active_forecasts(db):
                     picks = [(row, key) for row, key in approved if row.ticker == forecast.ticker]
                     directions = {row.direction for row, _ in picks}
                     if len(directions) != 1:
@@ -249,7 +269,7 @@ def create_app(desk=None):
                 if ticker == BENCHMARK:
                     continue
                 _, stock, index = common_prices(history, desk.histories[BENCHMARK])
-                if len(stock) >= 80:
+                if len(stock) >= MIN_HISTORY:
                     errors = backtest(stock, index)
                     if errors:
                         results[ticker] = {"forecasts": len(errors), "brier": sum(errors) / len(errors)}

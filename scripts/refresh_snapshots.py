@@ -14,7 +14,7 @@ import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from signal_desk.market import BENCHMARK, INDIA, UNIVERSE, Yahoo, completed_session_cutoff
+from signal_desk.market import BENCHMARK, INDIA, UNIVERSE, Market, Yahoo, completed_session_cutoff
 from signal_desk.store import now
 
 
@@ -115,11 +115,17 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     yf.set_tz_cache_location(".runtime/yfinance")
     yahoo = Yahoo(request_interval=1.5)
+    market = Market(None, args.output, offline=True)
     rows = []
     for ticker in [*UNIVERSE, BENCHMARK]:
         try:
             snapshot = fetch_snapshot(ticker, yahoo.request)
-            write_snapshot(args.output / f"{ticker}.json", snapshot)
+            path = args.output / f"{ticker}.json"
+            previous = market.snapshot(ticker) if path.exists() else None
+            latest = max(snapshot["closes"])
+            if previous and latest < previous.last_date.isoformat():
+                raise ValueError(f"download ends on {latest}; existing snapshot ends on {previous.last_date}")
+            write_snapshot(path, snapshot)
         except Exception as exc:
             print(f"{ticker}: refresh failed ({exc})", file=sys.stderr)
             rows.append((ticker, "-", "-", "FAILED"))

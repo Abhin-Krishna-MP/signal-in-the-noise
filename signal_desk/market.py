@@ -20,6 +20,8 @@ LIVE_SOURCE = "Yahoo Finance"
 CACHE_SOURCE = "Yahoo Finance cache"
 STALE_CACHE_SOURCE = "Stale Yahoo Finance cache"
 SNAPSHOT_SOURCE = "Historical snapshot"
+MIN_HISTORY = 80
+MAX_REFRESH_AGE = timedelta(minutes=30)
 UNIVERSE = {
     "RELIANCE.NS": "Energy", "ONGC.NS": "Energy",
     "TCS.NS": "Technology", "INFY.NS": "Technology", "HCLTECH.NS": "Technology",
@@ -43,11 +45,17 @@ class History:
 
     @property
     def badge(self):
-        if self.source == LIVE_SOURCE:
-            return "LIVE"
+        day = self.last_date
         if self.source == SNAPSHOT_SOURCE:
-            return f"SNAPSHOT as of {self.fetched_at[:10]}"
-        return "CACHED"
+            return f"SNAPSHOT as of {day}"
+        instant = now()
+        if day == instant.astimezone(INDIA).date():
+            return "LIVE"
+        if self.source == LIVE_SOURCE and len(self.closes) >= MIN_HISTORY:
+            age = instant - datetime.fromisoformat(self.fetched_at)
+            if timedelta(0) <= age < min(cache_ttl(instant), MAX_REFRESH_AGE):
+                return "LIVE"
+        return f"DELAYED, as of {day}"
 
 
 def cache_ttl(instant):
@@ -131,7 +139,7 @@ class Market:
                 try:
                     closes = self.provider.history(ticker)
                     validate_closes(closes)
-                    if len(closes) < 80:
+                    if len(closes) < MIN_HISTORY:
                         raise ValueError("Insufficient live history")
                 except Exception as exc:
                     LOG.warning("Live fetch failed for %s (%s: %s)", ticker, type(exc).__name__, exc)
@@ -184,7 +192,8 @@ class Market:
 
 
 def common_prices(stock, benchmark):
-    dates = sorted(benchmark.closes)
+    latest_common = max(stock.closes.keys() & benchmark.closes.keys(), default="")
+    dates = sorted(day for day in benchmark.closes if day <= latest_common)
     # A missing stock session breaks a window measured in benchmark sessions.
     days = []
     for day in dates:
