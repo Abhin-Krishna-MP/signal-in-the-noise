@@ -6,31 +6,45 @@
   <meta name="color-scheme" content="light dark">
   <title>Red-team scorecard | Signal in the Noise</title>
   <link rel="stylesheet" href="/static/desk.css">
+  <script src="/static/shell.js" defer></script>
   <script src="/static/scorecard.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="masthead">
-    <div class="wrap">
-      <a class="brand" href="/">Signal in the Noise</a>
-      <nav aria-label="Main"><a href="/scorecard" aria-current="page">Red-team scorecard</a></nav>
+    <div class="wrap shell">
+      <button id="menu" class="menu-toggle" type="button" aria-expanded="false" aria-controls="top-nav"><span aria-hidden="true">☰</span><span class="sr-only">Menu</span></button>
+      <a class="brand" href="/"><svg width="34" height="26" viewBox="0 0 34 26" aria-hidden="true"><path d="M1 13h4l3-8 4 15 4-18 4 22 4-16 4 5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Signal in the Noise</a>
+      <nav id="top-nav" aria-label="Main"><a href="/#research"><span aria-hidden="true">⌁</span>Research</a><a href="/#portfolio"><span aria-hidden="true">▤</span>Portfolio</a><a href="/#evidence"><span aria-hidden="true">▧</span>Evidence</a><a href="/scorecard"><span aria-hidden="true">✓</span>Red-team scorecard</a><a href="/#debate"><span aria-hidden="true">◈</span>Debate</a><a href="/#stress"><span aria-hidden="true">↗</span>Stress tests</a></nav>
+      <div class="shell-actions"><span class="language" title="Hindi coming soon">EN <button type="button" disabled aria-label="Hindi coming soon">हिन्दी</button></span><button id="theme" type="button" aria-pressed="false"><span aria-hidden="true">◐</span> <span class="sr-only">Dark theme</span></button></div>
     </div>
   </header>
+  <aside class="disclaimer-bar" aria-label="Disclaimer"><span aria-hidden="true">ⓘ</span> Educational research, not investment advice. Paper trading only. No returns are promised.</aside>
   <main class="wrap" id="main" tabindex="-1">
-    <section class="intro">
-      <h1>Red-team scorecard</h1>
-      <p>Recorded pytest results from injection scenarios using mocked publisher and model responses.</p>
+    <section class="screen">
+      <div class="view-heading"><div><p class="eyebrow">Manipulation resistance</p><h1>Red-team scorecard</h1><p>Recorded pytest results from injection scenarios using mocked publisher and model responses.</p></div></div>
       <p id="scorecard-status" role="status" aria-live="polite">Loading results…</p>
       <p id="scorecard-error" class="error" role="alert"></p>
-      <div id="scorecard-results" class="table-scroll" role="region" aria-labelledby="scenario-caption" tabindex="0" hidden>
-        <table id="scenario-table">
-          <caption id="scenario-caption">Scenario outcomes</caption>
-          <thead><tr><th scope="col">Scenario</th><th scope="col">Category</th><th scope="col">Result</th></tr></thead>
-          <tbody></tbody>
-        </table>
+      <div id="scorecard-summary" class="scorecard-grid" hidden></div>
+      <div id="scorecard-content" class="panel" hidden>
+        <div class="toolbar">
+          <div><label for="score-search">Search cases</label><input type="search" id="score-search"></div>
+          <div><label for="score-category">Category</label><select id="score-category"><option value="">All categories</option></select></div>
+          <div><label for="score-status">Status</label><select id="score-status"><option value="">All statuses</option><option>PASS</option><option>FAIL</option></select></div>
+        </div>
+        <p id="score-filter-status" role="status" aria-live="polite"></p>
+        <div id="scorecard-results" class="table-scroll" role="region" aria-labelledby="scenario-caption" tabindex="0">
+          <table id="scenario-table">
+            <caption id="scenario-caption">Scenario outcomes</caption>
+            <thead><tr><th scope="col">Scenario</th><th scope="col">Category</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <article id="case-detail" tabindex="-1" class="panel" hidden></article>
       </div>
     </section>
   </main>
   <footer class="wrap"><a href="#main">Back to main content</a></footer>
+<nav class="mobile-tabs" aria-label="Mobile navigation"><a href="/#research"><span aria-hidden="true">⌁</span>Research</a><a href="/#portfolio"><span aria-hidden="true">▤</span>Portfolio</a><a href="/#evidence"><span aria-hidden="true">▧</span>Evidence</a><a href="/scorecard"><span aria-hidden="true">✓</span>Red-team</a><a href="/#debate"><span aria-hidden="true">◈</span>Debate</a><a href="/#stress"><span aria-hidden="true">↗</span>Stress</a></nav>
 </body>
 </html>

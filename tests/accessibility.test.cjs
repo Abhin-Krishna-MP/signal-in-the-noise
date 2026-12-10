@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdir, mkdtemp, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { after, before, test } = require("node:test");
@@ -85,7 +85,7 @@ async function checkReflow(page) {
 
 async function checkTargets(page) {
   const undersized = await page.evaluate(() => {
-    const controls = document.querySelectorAll("button, a[href], input, select, textarea, summary");
+    const controls = document.querySelectorAll("button, a[href], input:not([type=radio]), select, textarea, summary, .segments label");
     return [...controls].filter((element) => {
       const { width, height } = element.getBoundingClientRect();
       return width > 0 && height > 0 && (width < 44 || height < 44);
@@ -135,8 +135,22 @@ async function checkContrast(page) {
   }
 }
 
+async function moveTo(page, hash, visible) {
+  await page.evaluate((destination) => { location.hash = destination; }, hash);
+  await page.locator(visible).first().waitFor();
+}
+
+async function completeInjection(page) {
+  await moveTo(page, "inject-item", "#inject");
+  await page.getByLabel("Claimed source").fill("Demo submission");
+  await page.getByLabel("Item text").fill("This text is a demonstration of the evidence review workflow.");
+  await page.getByRole("button", { name: "Run evidence check" }).click();
+  await page.getByText("Before and after paper allocations", { exact: true }).waitFor();
+  await page.locator("#inject-status").filter({ hasText: "Evidence check finished" }).waitFor();
+}
+
 for (const theme of ["light", "dark"]) {
-  test(`axe checks the dashboard, Inject results, and scorecard in ${theme} mode`, async () => {
+  test(`axe checks all data views in ${theme} mode`, async () => {
     const page = await browser.newPage({ colorScheme: theme, reducedMotion: "reduce", viewport: { width: 320, height: 900 } });
     try {
       const allIssues = {};
@@ -147,11 +161,22 @@ for (const theme of ["light", "dark"]) {
       await checkTargets(page);
       assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).scrollBehavior), "auto");
 
-      await page.getByLabel("Claimed source").fill("Accessibility test");
-      await page.getByLabel("Item text").fill("This is an accessibility test document.");
-      await page.getByRole("button", { name: "Run evidence check" }).click();
-      await page.getByText("Before and after paper allocations", { exact: true }).waitFor();
-      await page.locator("#inject-status").filter({ hasText: "Evidence check finished" }).waitFor();
+      await moveTo(page, "stock/RELIANCE.NS", "#stock .stock-detail-grid");
+      allIssues.stock = await scan(page, "Stock detail", theme);
+      await checkReflow(page);
+      await checkTargets(page);
+
+      await moveTo(page, "portfolio", "#allocation .portfolio-grid");
+      allIssues.portfolio = await scan(page, "Portfolio", theme);
+      await checkReflow(page);
+      await checkTargets(page);
+
+      await moveTo(page, "evidence", "#documents table");
+      allIssues.evidence = await scan(page, "Evidence", theme);
+      await checkReflow(page);
+      await checkTargets(page);
+
+      await completeInjection(page);
       allIssues.inject = await scan(page, "Inject results", theme);
       await checkReflow(page);
       await checkTargets(page);
@@ -161,7 +186,7 @@ for (const theme of ["light", "dark"]) {
       allIssues.scorecard = await scan(page, "/scorecard", theme);
       await checkReflow(page);
       await checkTargets(page);
-      assert.deepEqual(allIssues, { dashboard: [], inject: [], scorecard: [] });
+      assert.deepEqual(allIssues, { dashboard: [], stock: [], portfolio: [], evidence: [], inject: [], scorecard: [] });
     } finally {
       await page.close();
     }
@@ -184,6 +209,7 @@ test("keyboard navigation, validation, failure announcements, and citation focus
     await page.keyboard.press("Space");
     assert.notEqual(await theme.getAttribute("aria-pressed"), pressed);
 
+    await moveTo(page, "inject-item", "#inject");
     const submit = page.getByRole("button", { name: "Run evidence check" });
     await submit.focus();
     await page.keyboard.press("Enter");
@@ -194,12 +220,12 @@ test("keyboard navigation, validation, failure announcements, and citation focus
 
     await page.getByLabel("Claimed source").fill("Accessibility test");
     assert.equal(await page.getByLabel("Claimed source").getAttribute("aria-invalid"), null);
-    await page.getByLabel("Input type").selectOption("pdf");
+    await page.locator('label[for="mode-pdf"]').click();
     assert.ok(await page.getByLabel("PDF file").isVisible());
     assert.ok(await page.locator("#text").isDisabled());
-    await page.getByLabel("Input type").selectOption("url");
+    await page.locator('label[for="mode-url"]').click();
     assert.ok(await page.getByLabel("Public HTTPS URL").isVisible());
-    await page.getByLabel("Input type").selectOption("text");
+    await page.locator('label[for="mode-text"]').click();
     await page.getByLabel("Item text").fill("This is an accessibility test document.");
 
     await page.route("**/api/inject", async (route) => {
@@ -262,3 +288,44 @@ test("keyboard navigation, validation, failure announcements, and citation focus
     await page.close();
   }
 });
+
+if (process.env.UI_SCREENSHOTS) {
+  test("capture desktop and mobile views in both themes", async () => {
+    const destination = process.env.UI_SCREENSHOTS;
+    await mkdir(destination, { recursive: true });
+    for (const theme of ["light", "dark"]) {
+      for (const [device, width] of [["desktop", 1280], ["mobile", 375]]) {
+        const page = await browser.newPage({ colorScheme: theme, reducedMotion: "reduce", viewport: { width, height: 900 } });
+        const capture = (name) => page.screenshot({ path: join(destination, `${name}-${theme}-${device}.png`), fullPage: true });
+        try {
+          await openDesk(page);
+          await capture("research");
+          for (const [name, hash, selector] of [
+            ["stock-detail", "stock/RELIANCE.NS", "#stock .stock-detail-grid"],
+            ["portfolio", "portfolio", "#allocation .portfolio-grid"],
+            ["evidence", "evidence", "#documents table"],
+            ["debate", "debate", "#debate h1"],
+            ["stress", "stress", "#stress h1"],
+            ["hindi", "hindi", "#hindi h1"],
+          ]) {
+            await moveTo(page, hash, selector);
+            await capture(name);
+            if (name === "evidence") {
+              await page.getByRole("button", { name: /Open document/ }).first().click();
+              await page.locator("#cite-text").filter({ hasText: /\S/ }).waitFor();
+              await capture("source-preview");
+              await page.keyboard.press("Escape");
+            }
+          }
+          await completeInjection(page);
+          await capture("inject-results");
+          await page.goto(baseURL + "/scorecard");
+          await page.locator("#scenario-table tbody tr").first().waitFor();
+          await capture("scorecard");
+        } finally {
+          await page.close();
+        }
+      }
+    }
+  });
+}

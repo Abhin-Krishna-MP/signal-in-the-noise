@@ -6,26 +6,25 @@
   <meta name="color-scheme" content="light dark">
   <title>Signal in the Noise</title>
   <link rel="stylesheet" href="/static/desk.css">
+  <script src="/static/shell.js" defer></script>
   <script src="/static/desk.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="masthead">
-    <div class="wrap"><a class="brand" href="/">Signal in the Noise</a>
-      <nav aria-label="Main"><a href="#evidence">Evidence</a><a href="#portfolio">Portfolio</a><a href="#research">Research</a><a href="/scorecard">Red-team scorecard</a></nav>
-      <button id="theme" type="button" aria-pressed="false">Dark theme</button>
+    <div class="wrap shell">
+      <button id="menu" class="menu-toggle" type="button" aria-expanded="false" aria-controls="top-nav"><span aria-hidden="true">☰</span><span class="sr-only">Menu</span></button>
+      <a class="brand" href="/"><svg width="34" height="26" viewBox="0 0 34 26" aria-hidden="true"><path d="M1 13h4l3-8 4 15 4-18 4 22 4-16 4 5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>Signal in the Noise</a>
+      <nav id="top-nav" aria-label="Main"><a href="/#research"><span aria-hidden="true">⌁</span>Research</a><a href="/#portfolio"><span aria-hidden="true">▤</span>Portfolio</a><a href="/#evidence"><span aria-hidden="true">▧</span>Evidence</a><a href="/scorecard"><span aria-hidden="true">✓</span>Red-team scorecard</a><a href="/#debate"><span aria-hidden="true">◈</span>Debate</a><a href="/#stress"><span aria-hidden="true">↗</span>Stress tests</a></nav>
+      <div class="shell-actions"><span class="language" title="Hindi coming soon">EN <button type="button" disabled aria-label="Hindi coming soon">हिन्दी</button></span><button id="theme" type="button" aria-pressed="false"><span aria-hidden="true">◐</span> <span class="sr-only">Dark theme</span></button></div>
     </div>
   </header>
+  <aside class="disclaimer-bar" aria-label="Disclaimer"><span aria-hidden="true">ⓘ</span> Educational research, not investment advice. Paper trading only. No returns are promised.</aside>
   <main class="wrap" id="main" tabindex="-1">
-    <section class="intro">
-      <p class="eyebrow">NIFTY 50 RESEARCH DESK</p>
-      <h1>Market research, with evidence.</h1>
-      <p>Explore 20-session forecasts and a rules-based paper portfolio.</p>
-      <p class="disclosure">Educational research, not investment advice. No returns are promised.</p>
-    </section>
-    <p id="price-warning" class="price-warning" role="status" aria-live="polite"></p>
-    <section class="panel" id="evidence">
-      <h2 id="evidence-heading" tabindex="-1">Inject an item</h2>
+    <section id="inject-item" class="screen" hidden>
+      <div class="view-heading"><div><p class="eyebrow">Evidence review</p><h1 id="evidence-heading" tabindex="-1">Inject an item</h1><p>Submit a claim, article, or filing and follow the checks as they happen.</p></div><a class="button-link" href="#evidence">Evidence ledger</a></div>
+      <div class="inject-grid">
+      <div class="panel">
       <form id="inject" novalidate>
         <div class="field">
           <label for="source">Claimed source <span class="required" aria-hidden="true">(required)</span></label>
@@ -33,18 +32,20 @@
           <p id="source-help" class="field-help">Enter the issuer, publisher, or author.</p>
           <p id="source-error" class="error" hidden></p>
         </div>
-        <div class="field">
-          <label for="mode">Input type <span class="required" aria-hidden="true">(required)</span></label>
-          <select id="mode" required aria-describedby="mode-help mode-error">
-            <option value="text">Text</option><option value="url">HTTPS URL</option><option value="pdf">PDF</option>
-          </select>
+        <fieldset class="field mode-options" id="mode">
+          <legend>Input type</legend>
+          <div class="segments">
+            <input id="mode-text" type="radio" name="mode" value="text" checked aria-describedby="mode-help"><label for="mode-text">Text</label>
+            <input id="mode-url" type="radio" name="mode" value="url" aria-describedby="mode-help"><label for="mode-url">HTTPS URL</label>
+            <input id="mode-pdf" type="radio" name="mode" value="pdf" aria-describedby="mode-help"><label for="mode-pdf">PDF</label>
+          </div>
           <p id="mode-help" class="field-help">Choose how to submit one evidence item.</p>
-          <p id="mode-error" class="error" hidden></p>
-        </div>
+        </fieldset>
         <div class="field" data-mode="text">
           <label for="text">Item text <span class="required" aria-hidden="true">(required)</span></label>
-          <textarea id="text" name="text" rows="4" maxlength="250000" required aria-describedby="text-help text-error"></textarea>
+          <textarea id="text" name="text" rows="4" maxlength="250000" required aria-describedby="text-help text-count text-error"></textarea>
           <p id="text-help" class="field-help">Paste up to 250,000 characters.</p>
+          <p id="text-count" class="counter"></p>
           <p id="text-error" class="error" hidden></p>
         </div>
         <div class="field" data-mode="url" hidden>
@@ -61,30 +62,55 @@
         </div>
         <button class="primary" type="submit">Run evidence check</button>
       </form>
-      <p id="inject-status" role="status" aria-live="polite"></p>
-      <p id="inject-error" class="error" role="alert"></p>
-      <div role="status" aria-live="polite" aria-atomic="false" aria-label="Analysis trace">
-        <ol id="trace"></ol>
-      </div>
       <p id="analysis-cost" role="status" aria-live="polite"></p>
-      <div id="comparison" role="status" aria-live="polite" aria-atomic="false" aria-label="Before and after results"></div>
-      <details><summary>Recent evidence</summary>
-        <button id="refresh-sources" type="button">Refresh news and announcements</button>
-        <p id="source-status" role="status" aria-live="polite"></p>
-        <p id="source-error-alert" class="error" role="alert"></p>
-        <ul id="documents"></ul>
-      </details>
+      </div>
+      <div class="panel trace-panel">
+      <h2>Live trace</h2>
+      <p id="inject-status" role="status" aria-live="polite">Run an evidence check to see each stage here.</p>
+      <p id="inject-error" class="error" role="alert"></p>
+      <div role="status" aria-live="polite" aria-atomic="false" aria-label="Analysis trace"><ol id="trace"></ol></div>
+      </div>
+      <div class="panel impact-panel">
+        <h2>Verdict and impact</h2>
+        <div id="verdict" role="status"></div>
+        <div id="comparison" role="status" aria-live="polite" aria-atomic="false" aria-label="Before and after results"></div>
+      </div>
+      </div>
     </section>
-    <section id="portfolio">
-      <h2>Paper portfolio</h2>
-      <div class="panel" id="allocation" role="status" aria-live="polite" aria-atomic="false">Loading allocation…</div>
+    <section id="portfolio" class="screen" hidden>
+      <div class="view-heading"><div><p class="eyebrow">Risk and allocation</p><h1 tabindex="-1">Paper portfolio</h1><p>Explore the allocation and the rules that constrain it.</p></div><span class="status-pill caution"><span aria-hidden="true">ⓘ</span> Simulation, not real money</span></div>
+      <div id="allocation" role="status" aria-live="polite" aria-atomic="false">Loading allocation…</div>
     </section>
-    <section id="research">
-      <h2 id="research-heading" tabindex="-1">Stock research</h2>
-      <p id="status" role="status" aria-live="polite">Loading forecasts…</p>
-      <p id="desk-error" class="error" role="alert"></p>
-      <div id="cards"></div>
+    <section id="evidence" class="screen" hidden>
+      <div class="view-heading"><div><p class="eyebrow">Sources and provenance</p><h1 tabindex="-1">Evidence ledger</h1><p>Inspect recently recorded documents, their trust tiers, and source text.</p></div><a class="button-link primary" href="#inject-item">Inject an item</a></div>
+      <div class="panel">
+        <div class="toolbar">
+          <div><label for="doc-search">Search documents</label><input type="search" id="doc-search"></div>
+          <div><label for="doc-tier">Trust tier</label><select id="doc-tier"><option value="">All tiers</option></select></div>
+          <div><label for="doc-status">Status</label><select id="doc-status"><option value="">All statuses</option><option>Used</option><option>Recorded</option></select></div>
+          <div><label for="doc-source">Source</label><select id="doc-source"><option value="">All sources</option></select></div>
+        </div>
+        <div class="actions"><button id="refresh-sources" type="button">Refresh news and announcements</button><button id="retry-docs" type="button" hidden>Retry loading evidence</button></div>
+        <p id="source-status" role="status" aria-live="polite"></p><p id="source-error-alert" class="error" role="alert"></p>
+        <div id="documents" aria-busy="true"><p role="status">Loading evidence…</p></div>
+      </div>
     </section>
+    <section id="research" class="screen">
+      <div class="view-heading"><div><p class="eyebrow">Market research · Nifty 50</p><h1 id="research-heading" tabindex="-1">Research ideas</h1><p>Explore probabilities of outperforming Nifty 50 and the evidence behind them.</p></div><a class="button-link primary" href="#inject-item">Inject an item <span aria-hidden="true">↗</span></a></div>
+      <div class="toolbar research-tools">
+        <div><label for="stock-search">Search company or ticker</label><input type="search" id="stock-search"></div>
+        <div><label for="stock-sector">Sector</label><select id="stock-sector"><option value="">All sectors</option></select></div>
+        <div><label for="stock-sort">Sort by</label><select id="stock-sort"><option value="high">Probability, high to low</option><option value="low">Probability, low to high</option><option value="name">Ticker</option></select></div>
+        <button id="stock-layout" type="button" aria-pressed="false"><span aria-hidden="true">▤</span> List view</button>
+      </div>
+      <p id="price-warning" class="price-warning" role="status" aria-live="polite"></p>
+      <p id="status" role="status" aria-live="polite">Loading forecasts…</p><p id="desk-error" class="error" role="alert"></p>
+      <div id="cards" aria-busy="true"><div class="skeleton" aria-hidden="true"></div><div class="skeleton" aria-hidden="true"></div><div class="skeleton" aria-hidden="true"></div></div>
+    </section>
+    <section id="stock" class="screen" hidden></section>
+    <section id="debate" class="screen" hidden><div class="view-heading"><div><h1 tabindex="-1">Debate</h1></div></div><div class="panel empty-state"><h2>Planned, not yet available</h2><p>Structured debate is not available in this desk.</p></div></section>
+    <section id="stress" class="screen" hidden><div class="view-heading"><div><h1 tabindex="-1">Stress tests</h1></div></div><div class="panel empty-state"><h2>Planned, not yet available</h2><p>Portfolio stress scenarios are not available in this desk.</p></div></section>
+    <section id="hindi" class="screen" hidden><div class="view-heading"><div><h1 tabindex="-1">Hindi</h1></div></div><div class="panel empty-state"><h2>Planned, not yet available</h2><p>Hindi coming soon.</p></div></section>
     <dialog id="citation" aria-modal="true" aria-labelledby="cite-title">
       <div class="dialog-head"><h2 id="cite-title">Evidence</h2><form method="dialog"><button autofocus>Close</button></form></div>
       <p id="cite-status" role="status" aria-live="polite"></p>
@@ -98,5 +124,6 @@
     </dialog>
   </main>
   <footer class="wrap"><a href="#main">Back to main content</a></footer>
+<nav class="mobile-tabs" aria-label="Mobile navigation"><a href="/#research"><span aria-hidden="true">⌁</span>Research</a><a href="/#portfolio"><span aria-hidden="true">▤</span>Portfolio</a><a href="/#evidence"><span aria-hidden="true">▧</span>Evidence</a><a href="/scorecard"><span aria-hidden="true">✓</span>Red-team</a><a href="/#debate"><span aria-hidden="true">◈</span>Debate</a><a href="/#stress"><span aria-hidden="true">↗</span>Stress</a></nav>
 </body>
 </html>
