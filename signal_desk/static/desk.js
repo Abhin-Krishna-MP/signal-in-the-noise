@@ -130,13 +130,31 @@ function researchCard(forecast, badge) {
   return card;
 }
 
+function priceCard(ticker, price) {
+  const card = node("article", undefined, "card");
+  const heading = node("h3", ticker.replace(/\.NS$/, ""));
+  card.append(heading);
+  if (!price) {
+    card.append(node("p", "Data unavailable"));
+    return card;
+  }
+  heading.append(" ", node("span", price.badge, "price-badge"));
+  const close = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(price.close);
+  card.append(node("p", close + " close as of " + price.as_of), node("p", "Forecast unavailable", "muted"));
+  return card;
+}
+
 async function loadDesk() {
   try {
     const state = await (await request("/api/desk")).json();
     const forecastCount = state.forecasts.length;
     $("#status").textContent = forecastCount ? forecastCount + " forecasts · 20 trading sessions" : "No forecasts available.";
     $("#price-warning").hidden = !state.stale_prices;
-    $("#cards").replaceChildren(...state.forecasts.map((row) => researchCard(row, state.price_badges[row.ticker])));
+    const forecasts = new Map(state.forecasts.map((row) => [row.ticker, row]));
+    $("#cards").replaceChildren(...Object.entries(state.prices).map(([ticker, price]) => {
+      const forecast = forecasts.get(ticker);
+      return forecast ? researchCard(forecast, price.badge) : priceCard(ticker, price);
+    }));
     $("#documents").replaceChildren(...state.documents.map((doc) => {
       const item = node("li");
       item.append(evidenceLink(doc.source + " · Tier " + doc.tier, doc.id));

@@ -1,9 +1,11 @@
 import json
 import logging
+import math
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass
-from datetime import date, time as wall_time, timedelta
+from datetime import date, datetime, time as wall_time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -60,6 +62,16 @@ def completed_session_cutoff(instant):
     return india.date() - timedelta(days=int(india.time() < wall_time(16)))
 
 
+def validate_closes(closes):
+    if not isinstance(closes, dict) or not closes:
+        raise ValueError("missing or empty closes")
+    for day, price in closes.items():
+        if date.fromisoformat(day).isoformat() != day:
+            raise ValueError("noncanonical close date")
+        if type(price) not in (int, float) or not math.isfinite(price) or price <= 0:
+            raise ValueError("close must be a finite positive number")
+
+
 class Yahoo:
     def __init__(self, request_interval=0.65):
         self.request_interval = request_interval
@@ -99,12 +111,18 @@ class Market:
         path = self.directory / f"{ticker}.json"
         try:
             snapshot = json.loads(path.read_text())
-            if snapshot["closes"]:
-                return History(snapshot["closes"], SNAPSHOT_SOURCE, snapshot["as_of"], snapshot.get("url"))
+            closes = snapshot["closes"]
+            validate_closes(closes)
+            as_of = snapshot["as_of"]
+            datetime.fromisoformat(as_of)
+            url = snapshot.get("url")
+            if url is not None and not isinstance(url, str):
+                raise ValueError("invalid snapshot URL")
+            return History(closes, SNAPSHOT_SOURCE, as_of, url)
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            LOG.warning("Snapshot unavailable for %s (%s)", ticker, type(exc).__name__)
+            LOG.warning("Snapshot missing for %s at %s", ticker, path)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError) as exc:
+            LOG.warning("Snapshot invalid for %s at %s (%s: %s)", ticker, path, type(exc).__name__, exc)
 
     def histories(self):
         histories = {}
@@ -112,25 +130,39 @@ class Market:
             if not self.offline:
                 try:
                     closes = self.provider.history(ticker)
+                    validate_closes(closes)
                     if len(closes) < 80:
                         raise ValueError("Insufficient live history")
                 except Exception as exc:
-                    LOG.warning("Live history unavailable for %s (%s)", ticker, type(exc).__name__)
+                    LOG.warning("Live fetch failed for %s (%s: %s)", ticker, type(exc).__name__, exc)
                 else:
-                    self.store.cache_prices(ticker, closes)
+                    try:
+                        self.store.cache_prices(ticker, closes)
+                    except sqlite3.Error as exc:
+                        LOG.warning("Cache write failed for %s (%s)", ticker, exc)
                     histories[ticker] = History(closes, LIVE_SOURCE, now().isoformat())
                     continue
 
-            cache = self.store.cached_prices(ticker)
-            if cache and cache[1]:
-                instant = now()
-                source = CACHE_SOURCE if instant - cache[0] < cache_ttl(instant) else STALE_CACHE_SOURCE
-                histories[ticker] = History(cache[1], source, cache[0].isoformat())
-                continue
+            try:
+                cache = self.store.cached_prices(ticker)
+                if cache is None:
+                    LOG.info("Cache miss for %s", ticker)
+                else:
+                    fetched_at, closes = cache
+                    validate_closes(closes)
+                    instant = now()
+                    source = CACHE_SOURCE if instant - fetched_at < cache_ttl(instant) else STALE_CACHE_SOURCE
+                    histories[ticker] = History(closes, source, fetched_at.isoformat())
+                    continue
+            except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+                LOG.warning("Cache unavailable for %s (%s: %s)", ticker, type(exc).__name__, exc)
 
             snapshot = self.snapshot(ticker)
             if snapshot:
                 histories[ticker] = snapshot
+                LOG.info("Using snapshot for %s through %s", ticker, snapshot.last_date)
+            else:
+                LOG.warning("Skipping price history for %s because no source supplied usable closes", ticker)
         return histories
 
     def news_documents(self, ticker):

@@ -54,6 +54,25 @@ def test_history_falls_back_per_ticker(tmp_path, monkeypatch):
     assert histories[market.BENCHMARK].badge == "SNAPSHOT as of 2026-12-08"
 
 
+def test_failed_live_stock_fetch_uses_snapshot(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(market, "UNIVERSE", {STOCK: "Energy"})
+    store = Store(tmp_path / "test.sqlite3")
+    live = {(INSTANT.date() - timedelta(days=n)).isoformat(): 100.0 for n in range(80)}
+    snapshot = {"as_of": "2026-12-08", "closes": {"2026-12-08": 99.0}}
+    (tmp_path / f"{STOCK}.json").write_text(json.dumps(snapshot))
+    provider = Mock()
+    provider.history.side_effect = [live, RuntimeError("rate limited")]
+
+    with caplog.at_level("INFO", logger=market.__name__):
+        histories = market.Market(store, tmp_path, provider=provider).histories()
+
+    assert histories[market.BENCHMARK].source == market.LIVE_SOURCE
+    assert histories[STOCK].source == market.SNAPSHOT_SOURCE
+    assert histories[STOCK].closes == snapshot["closes"]
+    assert f"Live fetch failed for {STOCK} (RuntimeError: rate limited)" in caplog.text
+    assert f"Cache miss for {STOCK}" in caplog.text
+
+
 @pytest.mark.parametrize(("hour", "minute", "minutes"), [(3, 44, 360), (3, 45, 15), (10, 0, 360)])
 def test_cache_ttl_in_india(hour, minute, minutes):
     assert market.cache_ttl(INSTANT.replace(hour=hour, minute=minute)) == timedelta(minutes=minutes)

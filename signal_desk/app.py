@@ -60,9 +60,12 @@ class Desk:
             with self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 active = self.store.active(db)
+                benchmark_day = max(benchmark.closes)
                 for ticker in UNIVERSE.keys() & histories.keys():
                     days, stocks, index = common_prices(histories[ticker], benchmark)
-                    if len(days) < 80 or days[-1] != max(benchmark.closes):
+                    if len(days) < 80:
+                        LOG.warning("Forecast skipped for %s: %s has %d consecutive closes through Nifty 50 session %s; need 80",
+                                    ticker, histories[ticker].source, len(days), benchmark_day)
                         continue
                     day = date.fromisoformat(days[-1])
                     existing = active.get(ticker)
@@ -199,9 +202,15 @@ def create_app(desk=None):
                     oldest_fresh_date = now().astimezone(INDIA).date() - timedelta(days=7)
                     state["price_badges"] = {row["ticker"]: desk.histories[row["ticker"]].badge
                                              for row in state["forecasts"]}
-                    displayed_tickers = (BENCHMARK, *state["price_badges"])
-                    state["stale_prices"] = any(desk.histories[ticker].last_date < oldest_fresh_date
-                                                for ticker in displayed_tickers)
+                    state["prices"] = dict.fromkeys(sorted(UNIVERSE))
+                    for ticker in UNIVERSE.keys() & desk.histories.keys():
+                        history = desk.histories[ticker]
+                        day = history.last_date.isoformat()
+                        state["prices"][ticker] = {
+                            "as_of": day, "close": history.closes[day], "badge": history.badge,
+                        }
+                    state["stale_prices"] = any(history.last_date < oldest_fresh_date
+                                                for history in desk.histories.values())
                     state["documents"] = [dict(row) for row in db.execute(
                         "SELECT id, source, tier, fetched_at FROM documents ORDER BY fetched_at DESC LIMIT 25")]
                     return state

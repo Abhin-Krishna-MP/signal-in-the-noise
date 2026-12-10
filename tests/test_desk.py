@@ -1,6 +1,7 @@
 import io
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +56,27 @@ def test_offline_dashboard_and_backtest(desk):
     results = client.get("/api/backtest").json()
     assert results["quant_only"] and len(results["results"]) == len(UNIVERSE)
     assert all(item["forecasts"] > 0 and 0 <= item["brier"] <= 1 for item in results["results"].values())
+
+
+def test_dashboard_includes_older_snapshots_and_missing_tickers(desk, monkeypatch):
+    histories = desk.market.histories()
+    older, missing = "AXISBANK.NS", "CIPLA.NS"
+    history = histories[older]
+    last_day = history.last_date.isoformat()
+    histories[older] = replace(history, closes={day: close for day, close in history.closes.items() if day < last_day})
+    histories.pop(missing)
+    monkeypatch.setattr(desk.market, "histories", lambda: histories)
+
+    response = TestClient(create_app(desk)).get("/api/desk")
+
+    assert response.status_code == 200
+    state = response.json()
+    assert set(state["prices"]) == set(UNIVERSE)
+    assert state["prices"][missing] is None
+    fallback = histories[older]
+    day = fallback.last_date.isoformat()
+    assert state["prices"][older] == {"as_of": day, "close": fallback.closes[day], "badge": fallback.badge}
+    assert {row["ticker"] for row in state["forecasts"]} == set(UNIVERSE) - {older, missing}
 
 
 def test_dashboard_staleness_uses_close_date(desk, monkeypatch):
