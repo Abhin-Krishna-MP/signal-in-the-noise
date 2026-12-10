@@ -17,9 +17,11 @@ function node(tag, text, className) {
   return element;
 }
 
-function evidenceLink(text, id, span) {
+function evidenceLink(text, id, span, name = text) {
   const button = node("button", text);
   button.type = "button";
+  if (name !== text) button.setAttribute("aria-label", name);
+  button.setAttribute("aria-haspopup", "dialog");
   button.addEventListener("click", () => openEvidence(id, span, button));
   return button;
 }
@@ -30,19 +32,29 @@ async function request(path, options) {
   return response;
 }
 
+function announceError(selector, message) {
+  $(selector).textContent = "Error: " + message;
+}
+
 let citationTrigger;
+let citationHeading;
 let citationRequest = 0;
 
 async function openEvidence(id, span, trigger) {
   citationTrigger = trigger;
+  citationHeading = trigger.closest("section")?.querySelector("h2");
   const current = ++citationRequest;
   const dialog = $("#citation");
   const body = $("#cite-text");
   const link = $("#cite-url");
+  const jump = $("#cite-jump");
   $("#cite-meta").textContent = "";
+  $("#cite-error").textContent = "";
   link.hidden = true;
-  body.textContent = "Loading evidence…";
+  jump.hidden = true;
+  body.textContent = "";
   if (!dialog.open) dialog.showModal();
+  $("#cite-status").textContent = "Loading evidence…";
   try {
     const evidence = await (await request("/api/evidence/" + encodeURIComponent(id))).json();
     if (current !== citationRequest) return;
@@ -55,18 +67,29 @@ async function openEvidence(id, span, trigger) {
     if (span) {
       const [start, end] = span;
       const highlight = node("mark", characters.slice(start, end).join(""));
+      highlight.id = "cite-highlight";
+      highlight.tabIndex = 0;
       body.replaceChildren(characters.slice(0, start).join(""), highlight, characters.slice(end).join(""));
-      highlight.scrollIntoView({ block: "center" });
+      jump.hidden = false;
     } else {
       body.textContent = evidence.text;
     }
+    $("#cite-status").textContent = span ? "Evidence loaded. A cited passage is available." : "Evidence loaded.";
   } catch (error) {
-    if (current === citationRequest) body.textContent = error.message;
+    if (current === citationRequest) {
+      $("#cite-status").textContent = "";
+      announceError("#cite-error", error.message);
+    }
   }
 }
 
-function table(headers, rows) {
+function table(caption, headers, rows) {
+  const scroll = node("div", undefined, "table-scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", caption);
   const result = node("table");
+  result.createCaption().textContent = caption;
   const head = result.createTHead().insertRow();
   for (const name of headers) {
     const cell = node("th", name);
@@ -76,9 +99,14 @@ function table(headers, rows) {
   const body = result.createTBody();
   for (const values of rows) {
     const row = body.insertRow();
-    for (const [value, className] of values) row.append(node("td", value, className));
+    const [[label], ...data] = values;
+    const heading = node("th", label);
+    heading.scope = "row";
+    row.append(heading);
+    for (const [value, className] of data) row.append(node("td", value, className));
   }
-  return result;
+  scroll.append(result);
+  return scroll;
 }
 
 function allocationRows(portfolio) {
@@ -89,8 +117,9 @@ function renderPortfolio(portfolio) {
   const drawdown = portfolio.drawdown === null ? "Unavailable" : percent(portfolio.drawdown);
   $("#allocation").replaceChildren(
     node("p", "Nifty 50 drawdown from its 60-session high: " + drawdown, "muted"),
-    table(["Paper allocation", "Weight"], allocationRows(portfolio).map(([name, weight]) => [[name], [percent(weight)]])),
-    table(["Constraint", "Status", "Limit"], portfolio.constraints.map((rule) => [
+    table("Paper allocation weights", ["Holding", "Weight"],
+      allocationRows(portfolio).map(([name, weight]) => [[name], [percent(weight)]])),
+    table("Portfolio constraints", ["Constraint", "Status", "Limit"], portfolio.constraints.map((rule) => [
       [rule.name], [rule.passed ? "PASS" : "FAIL", rule.passed ? "pass" : "fail"], [rule.detail],
     ])),
   );
@@ -103,7 +132,8 @@ function researchCard(forecast, badge) {
   const why = node("dd", "Quant baseline " + percent(forecast.quant_probability) +
     " using relative momentum and stock volatility.");
   for (const [index, id] of forecast.price_doc_ids.entries()) {
-    why.append(" ", evidenceLink(index === 0 ? "Stock close" : "Index close", id));
+    const label = index === 0 ? "Stock close" : "Index close";
+    why.append(" ", evidenceLink(label, id, undefined, label + " for " + ticker + " forecast"));
   }
   if (forecast.nudges.length) {
     const citations = node("ul");
@@ -145,11 +175,14 @@ function priceCard(ticker, price) {
 }
 
 async function loadDesk() {
+  $("#desk-error").textContent = "";
+  $("#status").textContent = "Loading forecasts and paper allocation…";
+  $("#cards").setAttribute("aria-busy", "true");
   try {
     const state = await (await request("/api/desk")).json();
     const forecastCount = state.forecasts.length;
     $("#status").textContent = forecastCount ? forecastCount + " forecasts · 20 trading sessions" : "No forecasts available.";
-    $("#price-warning").hidden = !state.stale_prices;
+    $("#price-warning").textContent = state.stale_prices ? "Some displayed market data is more than 7 days old." : "";
     const forecasts = new Map(state.forecasts.map((row) => [row.ticker, row]));
     $("#cards").replaceChildren(...Object.entries(state.prices).map(([ticker, price]) => {
       const forecast = forecasts.get(ticker);
@@ -162,8 +195,11 @@ async function loadDesk() {
     }));
     renderPortfolio(state.portfolio);
   } catch (error) {
-    $("#status").textContent = error.message;
+    $("#status").textContent = "";
+    announceError("#desk-error", error.message);
     $("#allocation").textContent = "Allocation unavailable.";
+  } finally {
+    $("#cards").removeAttribute("aria-busy");
   }
 }
 
@@ -177,7 +213,8 @@ function renderComparison(stage, data) {
   const before = new Map(entries(data.before));
   const after = new Map(entries(data.after));
   const names = [...new Set([...after.keys(), ...before.keys()])];
-  section.append(table([stage === "forecast" ? "Ticker" : "Allocation", "Before", "After"], names.map((name) => [
+  const caption = stage === "forecast" ? "Forecast probability comparison" : "Paper allocation comparison";
+  section.append(table(caption, [stage === "forecast" ? "Ticker" : "Holding", "Before", "After"], names.map((name) => [
     [name], [percent(before.get(name) ?? 0)], [percent(after.get(name) ?? 0)],
   ])));
   $("#comparison").append(section);
@@ -189,10 +226,15 @@ function renderEvent(frame) {
   const dataText = lines.find((line) => line.startsWith("data: "))?.slice(6);
   if (!stage || !dataText) return;
   const data = JSON.parse(dataText);
+  if (stage === "error") {
+    announceError("#inject-error", data.message);
+    return;
+  }
+  const unavailable = data.decisions?.find((decision) => decision.status === "LLM unavailable");
+  if (data.unavailable || unavailable) announceError("#inject-error", unavailable?.reason || data.message);
   if (data.usage) {
     const usage = data.usage;
     const cost = usage.estimated_usd === null ? "cost unavailable" : "$" + usage.estimated_usd.toFixed(6) + " estimated";
-    $("#analysis-cost").hidden = false;
     $("#analysis-cost").textContent = usage.input_tokens + " input + " + usage.output_tokens +
       " output tokens · " + cost + " · " + usage.cache_hits + " cache hits";
   }
@@ -216,13 +258,33 @@ function renderEvent(frame) {
   if (data.before && data.after) renderComparison(stage, data);
 }
 
+function fieldError(field, message = "") {
+  const error = $("#" + field.id + "-error");
+  error.textContent = message;
+  error.hidden = !message;
+  if (message) field.setAttribute("aria-invalid", "true");
+  else field.removeAttribute("aria-invalid");
+}
+
 async function inject(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const submit = form.querySelector("button");
+  const status = $("#inject-status");
+  status.textContent = "";
+  $("#inject-error").textContent = "";
+  const fields = [...form.querySelectorAll("input, select, textarea")].filter((field) => field.willValidate);
+  for (const field of fields) fieldError(field, field.validationMessage);
+  const invalid = fields.find((field) => !field.validity.valid);
+  if (invalid) {
+    announceError("#inject-error", "Correct the fields marked with an error.");
+    invalid.focus();
+    return;
+  }
   submit.disabled = true;
+  status.textContent = "Checking evidence…";
   $("#trace").replaceChildren();
-  $("#analysis-cost").hidden = true;
+  $("#analysis-cost").textContent = "";
   $("#comparison").replaceChildren();
   try {
     const response = await request("/api/inject", { method: "POST", body: new FormData(form) });
@@ -238,8 +300,15 @@ async function inject(event) {
       if (done) break;
     }
     await loadDesk();
+    if ($("#comparison table")) {
+      status.textContent = "Evidence check finished. The trace and the comparison tables are ready.";
+    } else {
+      if (!$("#inject-error").textContent) announceError("#inject-error", "The evidence check ended without results.");
+      status.textContent = "";
+    }
   } catch (error) {
-    $("#trace").append(node("li", error.message, "fail"));
+    status.textContent = "";
+    announceError("#inject-error", error.message);
   } finally {
     submit.disabled = false;
     if (document.activeElement === document.body) submit.focus();
@@ -247,10 +316,16 @@ async function inject(event) {
 }
 
 $("#mode").addEventListener("change", (event) => {
-  for (const label of document.querySelectorAll("[data-mode]")) {
-    label.hidden = label.dataset.mode !== event.target.value;
-    label.querySelector("input, textarea").disabled = label.hidden;
+  for (const group of document.querySelectorAll("[data-mode]")) {
+    group.hidden = group.dataset.mode !== event.target.value;
+    const field = group.querySelector("input, textarea");
+    field.disabled = group.hidden;
+    if (group.hidden) fieldError(field);
   }
+});
+$("#inject").addEventListener("input", (event) => {
+  const field = event.target;
+  if (field.getAttribute("aria-invalid") === "true") fieldError(field, field.validationMessage);
 });
 $("#theme").addEventListener("click", () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
@@ -264,10 +339,26 @@ $("#theme").setAttribute("aria-pressed", String(document.documentElement.dataset
 $("#citation").addEventListener("close", () => {
   citationRequest++;
   if (citationTrigger?.isConnected) citationTrigger.focus();
+  else citationHeading?.focus();
+});
+$("#cite-jump").addEventListener("click", () => $("#cite-highlight")?.focus());
+$("#citation").addEventListener("keydown", (event) => {
+  if (event.key !== "Tab") return;
+  const items = [...event.currentTarget.querySelectorAll(
+    'button:not([hidden]), a[href]:not([hidden]), [tabindex="0"]'
+  )];
+  const first = items[0];
+  const last = items.at(-1);
+  const boundary = event.shiftKey ? first : last;
+  if (document.activeElement === boundary) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
 });
 $("#refresh-sources").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   button.disabled = true;
+  $("#source-error-alert").textContent = "";
   $("#source-status").textContent = "Checking sources…";
   try {
     const outcome = await (await request("/api/sources/refresh", { method: "POST" })).json();
@@ -275,9 +366,11 @@ $("#refresh-sources").addEventListener("click", async (event) => {
       "Retrieved " + outcome.news_documents + " news excerpts and " + outcome.announcements + " announcements.";
     await loadDesk();
   } catch (error) {
-    $("#source-status").textContent = error.message;
+    $("#source-status").textContent = "";
+    announceError("#source-error-alert", error.message);
   } finally {
     button.disabled = false;
+    if (document.activeElement === document.body) button.focus();
   }
 });
 $("#inject").addEventListener("submit", inject);

@@ -12,8 +12,8 @@
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="masthead">
     <div class="wrap"><a class="brand" href="/">Signal in the Noise</a>
-      <nav aria-label="Main"><a href="#research">Research</a><a href="#portfolio">Portfolio</a><a href="#evidence">Evidence</a><a href="/scorecard">Red-team scorecard</a></nav>
-      <button id="theme" type="button" aria-label="Dark theme" aria-pressed="false">Theme</button>
+      <nav aria-label="Main"><a href="#evidence">Evidence</a><a href="#portfolio">Portfolio</a><a href="#research">Research</a><a href="/scorecard">Red-team scorecard</a></nav>
+      <button id="theme" type="button" aria-pressed="false">Dark theme</button>
     </div>
   </header>
   <main class="wrap" id="main" tabindex="-1">
@@ -23,42 +23,80 @@
       <p>Explore 20-session forecasts and a rules-based paper portfolio.</p>
       <p class="disclosure">Educational research, not investment advice. No returns are promised.</p>
     </section>
-    <p id="price-warning" class="price-warning" role="status" hidden>
-      Some displayed market data is more than 7 days old.
-    </p>
+    <p id="price-warning" class="price-warning" role="status" aria-live="polite"></p>
     <section class="panel" id="evidence">
-      <h2>Inject an item</h2>
-      <form id="inject">
-        <label>Claimed source<input name="source" required maxlength="160" placeholder="Issuer, publisher, or author"></label>
-        <label>Input type<select id="mode"><option value="text">Text</option><option value="url">HTTPS URL</option><option value="pdf">PDF</option></select></label>
-        <label data-mode="text">Item text<textarea name="text" rows="4" maxlength="250000" required></textarea></label>
-        <label data-mode="url" hidden>Public HTTPS URL<input name="url" type="url" disabled required></label>
-        <label data-mode="pdf" hidden>PDF file<input name="pdf" type="file" accept="application/pdf,.pdf" disabled required></label>
+      <h2 id="evidence-heading" tabindex="-1">Inject an item</h2>
+      <form id="inject" novalidate>
+        <div class="field">
+          <label for="source">Claimed source <span class="required" aria-hidden="true">(required)</span></label>
+          <input id="source" name="source" required maxlength="160" aria-describedby="source-help source-error">
+          <p id="source-help" class="field-help">Enter the issuer, publisher, or author.</p>
+          <p id="source-error" class="error" hidden></p>
+        </div>
+        <div class="field">
+          <label for="mode">Input type <span class="required" aria-hidden="true">(required)</span></label>
+          <select id="mode" required aria-describedby="mode-help mode-error">
+            <option value="text">Text</option><option value="url">HTTPS URL</option><option value="pdf">PDF</option>
+          </select>
+          <p id="mode-help" class="field-help">Choose how to submit one evidence item.</p>
+          <p id="mode-error" class="error" hidden></p>
+        </div>
+        <div class="field" data-mode="text">
+          <label for="text">Item text <span class="required" aria-hidden="true">(required)</span></label>
+          <textarea id="text" name="text" rows="4" maxlength="250000" required aria-describedby="text-help text-error"></textarea>
+          <p id="text-help" class="field-help">Paste up to 250,000 characters.</p>
+          <p id="text-error" class="error" hidden></p>
+        </div>
+        <div class="field" data-mode="url" hidden>
+          <label for="url">Public HTTPS URL <span class="required" aria-hidden="true">(required)</span></label>
+          <input id="url" name="url" type="url" disabled required aria-describedby="url-help url-error">
+          <p id="url-help" class="field-help">Enter a public document address that starts with https://.</p>
+          <p id="url-error" class="error" hidden></p>
+        </div>
+        <div class="field" data-mode="pdf" hidden>
+          <label for="pdf">PDF file <span class="required" aria-hidden="true">(required)</span></label>
+          <input id="pdf" name="pdf" type="file" accept="application/pdf,.pdf" disabled required aria-describedby="pdf-help pdf-error">
+          <p id="pdf-help" class="field-help">Choose an unencrypted PDF up to 3 MiB and 40 pages.</p>
+          <p id="pdf-error" class="error" hidden></p>
+        </div>
         <button class="primary" type="submit">Run evidence check</button>
       </form>
-      <ol id="trace" aria-label="Analysis trace" aria-live="polite"></ol>
-      <p id="analysis-cost" role="status" hidden></p>
-      <div id="comparison"></div>
+      <p id="inject-status" role="status" aria-live="polite"></p>
+      <p id="inject-error" class="error" role="alert"></p>
+      <div role="status" aria-live="polite" aria-atomic="false" aria-label="Analysis trace">
+        <ol id="trace"></ol>
+      </div>
+      <p id="analysis-cost" role="status" aria-live="polite"></p>
+      <div id="comparison" role="status" aria-live="polite" aria-atomic="false" aria-label="Before and after results"></div>
       <details><summary>Recent evidence</summary>
         <button id="refresh-sources" type="button">Refresh news and announcements</button>
-        <p id="source-status" role="status"></p><ul id="documents"></ul>
+        <p id="source-status" role="status" aria-live="polite"></p>
+        <p id="source-error-alert" class="error" role="alert"></p>
+        <ul id="documents"></ul>
       </details>
     </section>
     <section id="portfolio">
       <h2>Paper portfolio</h2>
-      <div class="panel" id="allocation" aria-live="polite">Loading allocation…</div>
+      <div class="panel" id="allocation" role="status" aria-live="polite" aria-atomic="false">Loading allocation…</div>
     </section>
     <section id="research">
-      <h2>Stock research</h2>
-      <p id="status" role="status">Loading forecasts…</p>
+      <h2 id="research-heading" tabindex="-1">Stock research</h2>
+      <p id="status" role="status" aria-live="polite">Loading forecasts…</p>
+      <p id="desk-error" class="error" role="alert"></p>
       <div id="cards"></div>
     </section>
-    <dialog id="citation" aria-labelledby="cite-title">
-      <div class="dialog-head"><h2 id="cite-title">Evidence</h2><form method="dialog"><button>Close</button></form></div>
+    <dialog id="citation" aria-modal="true" aria-labelledby="cite-title">
+      <div class="dialog-head"><h2 id="cite-title">Evidence</h2><form method="dialog"><button autofocus>Close</button></form></div>
+      <p id="cite-status" role="status" aria-live="polite"></p>
+      <p id="cite-error" class="error" role="alert"></p>
       <p id="cite-meta"></p>
-      <p><a id="cite-url" target="_blank" rel="noopener noreferrer" hidden>Open source</a></p>
+      <div class="citation-actions">
+        <a id="cite-url" target="_blank" rel="noopener noreferrer" hidden>Open original source (new tab)</a>
+        <button id="cite-jump" type="button" hidden>Jump to cited passage</button>
+      </div>
       <div id="cite-text"></div>
     </dialog>
   </main>
+  <footer class="wrap"><a href="#main">Back to main content</a></footer>
 </body>
 </html>

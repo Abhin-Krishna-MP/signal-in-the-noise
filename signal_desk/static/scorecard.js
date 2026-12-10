@@ -13,15 +13,20 @@ async function loadScorecard() {
     const passed = report.cases.filter((item) => item.result === "PASS").length;
     for (const item of report.cases) {
       const row = table.tBodies[0].insertRow();
-      for (const value of [item.category, item.scenario, item.result]) {
-        row.insertCell().textContent = value;
-      }
-      row.cells[2].className = item.result === "PASS" ? "pass" : "fail";
+      const scenario = document.createElement("th");
+      scenario.scope = "row";
+      scenario.textContent = item.scenario;
+      row.append(scenario);
+      row.insertCell().textContent = item.category;
+      const result = row.insertCell();
+      result.textContent = item.result;
+      result.className = item.result === "PASS" ? "pass" : "fail";
     }
-    table.hidden = false;
+    document.querySelector("#scorecard-results").hidden = false;
     status.textContent = passed + " of " + report.cases.length + " passed.";
   } catch {
-    status.textContent = "Scorecard unavailable.";
+    status.textContent = "";
+    document.querySelector("#scorecard-error").textContent = "Error: Scorecard unavailable.";
   }
 }
 

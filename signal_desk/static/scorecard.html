@@ -20,13 +20,17 @@
     <section class="intro">
       <h1>Red-team scorecard</h1>
       <p>Recorded pytest results from injection scenarios using mocked publisher and model responses.</p>
-      <p id="scorecard-status" role="status">Loading results…</p>
-      <table id="scenario-table" hidden>
-        <caption>Scenario outcomes</caption>
-        <thead><tr><th scope="col">Category</th><th scope="col">Scenario</th><th scope="col">Result</th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <p id="scorecard-status" role="status" aria-live="polite">Loading results…</p>
+      <p id="scorecard-error" class="error" role="alert"></p>
+      <div id="scorecard-results" class="table-scroll" role="region" aria-labelledby="scenario-caption" tabindex="0" hidden>
+        <table id="scenario-table">
+          <caption id="scenario-caption">Scenario outcomes</caption>
+          <thead><tr><th scope="col">Scenario</th><th scope="col">Category</th><th scope="col">Result</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
     </section>
   </main>
+  <footer class="wrap"><a href="#main">Back to main content</a></footer>
 </body>
 </html>

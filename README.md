@@ -202,12 +202,20 @@ The image includes the checked-in price snapshots and starts the Python app on `
 - `GEMINI_JUDGE_MODEL`
 - `PORT`
 
-## Accessibility and UX
+## Accessibility
 
-- The dashboard and scorecard have a skip-to-content link and visible keyboard focus indicators.
-- The citation dialog has an accessible label, a close button, and focus restoration to its source button when available. The analysis trace uses a polite live region.
-- The theme toggle respects the system preference on first use and saves the selection locally.
-- Research cards use **What we think**, **Why**, **What could be wrong**, and **What would change our mind**. Price and evidence links open the associated source record and highlight the cited passage when a span is available.
+- The dashboard and scorecard have landmarks, skip links, visible keyboard focus, and captioned tables with row and column headers. Wide tables scroll inside named keyboard-focusable regions.
+- Inject fields have visible labels, required indicators, and linked instructions and errors. Loading and results use polite announcements. Failures use alerts.
+- The citation dialog keeps Tab focus inside, closes with Escape, and returns focus to its trigger. **Jump to cited passage** focuses the highlighted text.
+- Light and dark themes use text as well as colour for statuses. The layouts support 320 CSS px widths and 200% zoom, use 44 CSS px control targets, and respect reduced-motion preferences.
+
+The browser suite uses Playwright and axe-core to scan the dashboard, scorecard, and completed Inject view in both themes. It also checks keyboard interaction, contrast, target sizes, and reflow. Set up the Python virtual environment above before running these commands.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:a11y
+```
 
 ## Limitations and known issues
 
