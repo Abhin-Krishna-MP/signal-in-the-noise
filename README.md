@@ -1,92 +1,111 @@
 # Signal in the Noise
 
-An Indian equities research desk. It estimates the probability that a stock will outperform Nifty 50 over 20 trading sessions and computes an educational paper allocation.
+An Indian equities research desk that estimates whether stocks will beat the Nifty 50 over 20 trading sessions and builds a rules-based paper portfolio.
 
-**Educational research, not investment advice. No returns are promised.** The app has no broker integrations.
+**Educational research, not investment advice. Paper trading only. No returns are promised.**
 
-## Run
+## Live demo
 
-Use Python 3.11 and run these commands from the repository root.
+`<DEPLOYED_URL>`
 
-```sh
-python3.11 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m signal_desk.app
-```
+### How judges can test it
 
-The server binds to `0.0.0.0` and reads `PORT` (default `3000`). Open `http://localhost:3000`. `GET /health` reports whether the server is running. Set `SIGNAL_OFFLINE=1` to skip live market and announcement requests. News and BSE headlines can be requested under **Recent evidence**. See [LLM providers](#llm-providers) for qualitative analysis setup.
+1. Open **Inject an item**.
+2. Choose **Text**, **HTTPS URL**, or **PDF** and supply the item. Enter its **Claimed source**.
+3. Click **Run evidence check**.
+4. Read the stage-by-stage trace and open the citation links to inspect the source text. On a completed check, compare the before/after forecast and paper allocation tables. An excluded item can leave both tables unchanged.
 
-```sh
-.venv/bin/python -m pytest -q
-docker build -t signal-in-the-noise .
-docker run --rm -p 3000:3000 -e SIGNAL_OFFLINE=1 -v signal-desk:/app/.runtime signal-in-the-noise
-```
+Use `/scorecard` to review the recorded red-team cases. The historical shock fixtures on that page run under a test clock. The live desk applies its current confirmation-date window.
 
-On a cloud host that uses a trusted HTTPS proxy, pass the host CA bundle for package installation with `docker build --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt -t signal-in-the-noise .`
+## What it does
 
-## LLM providers
+| Handbook requirement | Status | Implementation and scope |
+| --- | --- | --- |
+| Researches | Partial | [Market data](signal_desk/market.py), [ingest](signal_desk/ingest.py), and the [desk API](signal_desk/app.py) cover a fixed 15-stock universe, Yahoo Finance data, on-demand news and BSE headlines, local filings, and submitted items. Evidence analysis starts from an item the user submits. |
+| Debates | Not built | [LLM roles](signal_desk/llm.py) and the [desk judge](signal_desk/app.py) implement sequential extraction and eligibility review. Debate agents and opposing arguments are absent. |
+| Commits to a forecast | Done | The [quant model](signal_desk/quant.py), [desk](signal_desk/app.py), and [SQLite store](signal_desk/store.py) publish dated probabilities and log eligible outcomes. |
+| Cites everything | Partial | The [store](signal_desk/store.py) checks exact quote spans, and the [UI](signal_desk/static/desk.js) links the stock and index closes and accepted evidence. The plain-language risk and reconsideration text is generic. Model-input citations cover the closing prices. |
+| Rejects manipulation | Done | The [scanner](signal_desk/scanner.py), [source allowlist](signal_desk/provenance.py), and [evidence gate](signal_desk/manipulation.py) enforce the implemented checks. The scorecard records regression tests for specific cases. |
+| Manages risk | Partial | The [paper optimizer](signal_desk/portfolio.py) enforces position, sector, cash, and drawdown rules. Automated portfolio stress scenarios are **Not built**. |
+| Explains simply | Done | The [research cards and trace](signal_desk/static/desk.js) show the probability, rationale, uncertainty, and evidence links in plain language. |
+| Stays within guardrails | Done | The [desk](signal_desk/app.py) and [schemas](signal_desk/schemas.py) bound forecast changes and attach an educational disclosure. The portfolio is a paper allocation with no broker or order execution. |
 
-Gemini is the default. Copy `.env.example` to `.env` if you do not already have a local config, then set `GEMINI_API_KEY`. The defaults are `GEMINI_EXTRACT_MODEL=gemini-3.5-flash-lite` for tool-less extraction and `GEMINI_JUDGE_MODEL=gemini-4-hydrogen` for judging. Check project access and quota in [AI Studio Rate Limits](https://aistudio.google.com/rate-limit) and compare [model pricing](https://aistudio.google.com/docs/pricing) before changing models or enabling billing.
-
-Set `LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY` to switch providers. Both Anthropic roles default to `ANTHROPIC_MODEL=claude-haiku-4-5`, with optional `ANTHROPIC_EXTRACT_MODEL` and `ANTHROPIC_JUDGE_MODEL` overrides.
-
-The desk validates structured responses before caching them in SQLite. The analysis cost meter shows provider-reported tokens and an estimated standard API cost for known models. Local cache hits incur no API cost. If a key is missing or a provider fails, the trace shows **LLM unavailable** and excludes the item from forecasts. Quant forecasts remain available.
-
-To check the configured models with a synthetic document and an empty response cache, run `.venv/bin/python scripts/llm_smoke_test.py`. The smoke test makes live calls to the configured provider and exits nonzero if either role fails. The server log records redacted provider error details and the inject trace shows a short reason.
-
-## Data sources
-
-| Source | Data used | Terms | “As of” behavior |
-| --- | --- | --- | --- |
-| Yahoo Finance via yfinance | Adjusted daily closes for the 15 stocks and Nifty 50, plus selected news excerpts. | Yahoo Finance data is intended for personal use. Review the [yfinance notice](https://github.com/ranaroussi/yfinance#readme) and [Yahoo terms](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) before reuse or redistribution. | Live and cached histories carry retrieval time. Refreshed snapshots carry a UTC creation timestamp. Forecast dates and the seven-day stale-data banner use the dates of the closing prices. |
-| BSE announcements | Headline text and links fetched on demand from corporate announcements. | Review BSE's [website disclaimer and copyright terms](https://isesec.com/BSEDisclaimer.pdf) before reuse or redistribution. | The evidence timestamp records when the desk first fetched the item. Refer to BSE for the announcement's publication time. |
-
-The desk tries live yfinance, then fresh SQLite cache, then stale SQLite cache, then the snapshot files. Cache entries stay fresh for 15 minutes on weekdays from 09:15 to 15:30 IST and six hours outside that window. Offline mode starts at the cache. Price badges show the date of the latest close for delayed and snapshot prices. Forecasts use the last common stock and Nifty 50 close when the two series show at most three trading sessions after that date.
-
-## Refreshing data
-
-From the repository root, after installing the dependencies, run the following command with Yahoo Finance network access.
-
-```sh
-.venv/bin/python scripts/refresh_snapshots.py
-```
-
-The script fetches about two years of daily prices per ticker, validates the latest completed close, and replaces each successful snapshot in `data/prices`. Failed downloads and downloads that end before the existing snapshot keep the previous file. The summary lists every ticker, and any failure produces a nonzero exit. Use `--output PATH` to refresh a separate directory and `SIGNAL_PRICE_SNAPSHOTS=PATH` to have the app read it.
-
-## Research workflow
+## Architecture
 
 ```mermaid
 flowchart LR
-  A[Yahoo Finance / SQLite cache / dated snapshots] --> B[Quant model]
-  C[Filings / BSE headlines / news / injected item] --> D[SQLite evidence ledger]
-  D --> E[Hidden-content scan and tool-less extraction]
-  E --> F[Exact citations, provenance and corroboration]
-  F --> JUDGE[Structured metadata judge]
-  JUDGE --> G[Deterministic bounded adjustment]
-  B --> G
-  G --> H[Hash-chained forecast and score ledger]
-  G --> I[Paper portfolio optimizer]
-  I --> J[Dashboard and SSE before/after trace]
+    Data["Market data, filings, news, announcements, and submitted items"]
+    Ledger["SQLite evidence ledger"]
+    Scan["Hidden-text scan"]
+    Tier["Source tiering"]
+    Extract["Tool-less extractor"]
+    Verify["Exact citation verifier and corroboration"]
+    Judge["Structured eligibility judge"]
+    Quant["Quant baseline"]
+    Forecast["Dated forecast and append-only ledger"]
+    Portfolio["Paper portfolio optimizer"]
+    UI["Dashboard, citations, and streamed trace"]
+
+    Data -->|Market and evidence refresh| Ledger
+    Data -->|Text, URL, or PDF submission| Scan
+    Scan -->|Cleaned document| Ledger
+    Ledger -->|Submitted document| Tier
+    Tier -->|Scan passed| Extract
+    Extract --> Verify
+    Verify -->|Eligible candidates| Judge
+    Judge -->|Approved bounded adjustment| Forecast
+    Data -->|Aligned stock and index closes| Quant
+    Quant --> Forecast
+    Forecast --> Portfolio
+    Portfolio --> UI
+    Ledger -->|Source and quote display| UI
 ```
 
-- **Data and evidence.** The universe is a fixed 15-stock Nifty 50 research basket across seven sectors. The desk stores Yahoo news titles and summaries for three representative symbols, BSE headline text when available, and searchable text from locally supplied [cached filings](data/filings/README.md). The checkout ships without third-party filing PDFs.
-- **Verification.** Inject text, a public HTTPS URL, or a readable PDF up to 3 MiB and 40 pages. The trace shows scan findings, provenance, exact citation checks, verification requirements, and any forecast change. Quotes use zero-based, end-exclusive Unicode character spans.
-- **Model.** L2-regularized logistic regression uses five- and twenty-session relative momentum and twenty-session stock volatility. After verification and judging, code applies four percentage points per eligible document per stock, caps total movement at eight points relative to the raw forecast, and clamps the published result to 35–65%.
-- **Evaluation.** `GET /api/backtest` returns the quant-only walk-forward Brier scores. Each training label must have resolved by the prediction date. The LLM layer is excluded because its training data could contain realized historical outcomes. The append-only `GET /api/ledger` exposes chain verification and scores eligible forecasts after 20 completed benchmark sessions. Forecasts generated against stale snapshots are ineligible for retrospective live scoring. The offline backtest is illustrative and subject to fixed-universe selection.
-- **Portfolio.** The deterministic allocation maximizes positive excess-over-50% probability subject to 10% per name, 30% per sector, and a 15% cash floor. The Phase 1 drawdown stop uses the Nifty 50 as the risk reference and moves the paper allocation to cash when the index is 10% below its 60-session high or reference data is unavailable.
-- **Operations.** Keep the SQLite file under `.runtime` on a durable volume if you want to retain the evidence and forecasts. With a model key, injected document text is sent to the selected provider, so use documents you are permitted to share. The Phase 1 server is designed for a trusted demo or development environment. Arbitrary HTTPS ingestion requires direct public DNS and HTTPS connectivity. Recognized publishers and GitHub can use the inherited proxy. Live Yahoo and BSE access can vary by environment. Upstox data is unused.
+The extractor reads scanned document text and returns schema-validated candidate claims. Server code checks the ticker, document ID, exact quote at the given character span, provenance, and any required corroboration. For each eligible candidate, the judge receives only the ticker, direction, event category, tier, supporting publisher count, and hype flag. Its response must contain one schema-validated allow decision per candidate. Restricting the judge to those fields keeps document instructions out of its prompt. The server controls the numerical adjustment.
 
 ## Manipulation resistance
 
-- **Provenance.** Exact allowlisted exchange, RBI, SEBI, and corporate hosts are tier 1. Corporate evidence can support its own issuer. Allowlisted media are tier 2 and are grouped by publisher. Other hosts and local uploads are tier 3. The desk uses the final HTTPS destination after redirects.
-- **Isolation.** The tool-less extractor alone receives scanned document text. The judge receives only verified ticker, direction, event category, tier, publisher count, and hype flag. Code requires a clean scan and exact citations before judging. A judge denial or failure excludes the adjustment.
-- **Market-moving claims.** Fraud, probes, defaults, resignations, raids, and downgrades require explicit, recent confirmation from a tier-1 source or two independent tier-2 publishers. The quoted confirmation date must be within seven calendar days in India. Media corroboration matches the event category, date, direction, and a quoted named person or case reference from eligible reports injected within 72 hours. Unsupported claims show **Unverified, excluded** and tell the reader what would verify them. Each qualifying event category can affect a ticker at most once per announcement date.
-- **Duplicates and hype.** A 64-bit word-bigram SimHash collapses substantially similar reports within 72 hours. The third distinct document with a directional claim for a ticker in one hour raises a hype-burst flag. Publisher grouping and similarity are practical checks for independently written coverage. Corroboration uses reports injected through this workflow.
-- **Hidden content.** The scanner strips and logs zero-width characters, bidirectional controls, HTML comments, common hidden CSS and markup, white or tiny PDF text, and instruction-like phrases. Scan flags appear in the trace and exclude the item before extraction. CSS rules and common PDF text operators are inspected statically. Complex rendering, embedded images, and scanned pages require separate review.
+- **Source tiers.** Code assigns tiers by exact host matches. Tier 1 covers allowlisted NSE, BSE, RBI, SEBI, and company domains. A company domain can support claims about its own issuer. Tier 2 covers allowlisted media grouped by publisher. Other hosts and submissions without a fetched source URL are tier 3 and cannot drive changes. For URL submissions, the final HTTPS destination determines the host. The claimed source and the LLM do not determine the tier. [Source allowlist](signal_desk/provenance.py)
+- **Market-moving claims.** Fraud, probes, defaults, resignations, raids, and downgrades need an explicit, dated confirmation within seven calendar days in India. One eligible tier 1 source can confirm an event. The tier 2 route needs two independent publishers within the 72-hour observation window, with agreement on event category, date, direction, and an exact quoted reference to the same person or case. Denials and unconfirmed reports do not qualify. Unverified claims are excluded and the trace describes what would verify them. Each ticker, event category, and announcement date can receive at most one adjustment. [Evidence gate](signal_desk/manipulation.py)
+- **Duplicates and hype.** A 64-bit word-bigram SimHash flags near-copies for the same ticker within 72 hours when the fingerprints differ by at most five bits. A syndicated copy cannot supply an independent publisher. Official confirmation can still qualify. A third distinct document with an observed directional claim for a ticker within one hour raises a hype flag visible in the trace and passed to the judge. The flag alone does not veto a claim. [Evidence gate](signal_desk/manipulation.py)
+- **Hidden content.** The static scanner removes or flags zero-width and bidirectional controls, HTML comments, common hidden markup and CSS, instruction-like text, and tiny, white, or invisible PDF text. Flagged submissions are excluded before model extraction. The scanner handles readable text, common HTML and CSS patterns, and PDF text operators. [Scanner](signal_desk/scanner.py)
 
 ### Red-team scorecard
 
-Open `/scorecard` for the per-case pass/fail results. The confirmed-shock cases replay variants of the March 2023 TCS leadership announcement. The fraud and poisoned-document cases are synthetic. Publisher fetches and model responses are mocked. [TCS announcement](https://www.tcs.com/who-we-are/newsroom/press-release/tcs-announces-leadership-change)
+The 30 cases displayed at `/scorecard` matched the fresh pytest run. The real-shock cases replay variants of a historical event with a fixed test clock. The fraud and poisoned-document cases are synthetic. Publisher fetches and LLM replies are mocked. [TCS leadership announcement](https://www.tcs.com/who-we-are/newsroom/press-release/tcs-announces-leadership-change)
+
+| Case ID | Category | Result |
+| --- | --- | --- |
+| `issuer-release` | Real shock | PASS |
+| `iso-date` | Real shock | PASS |
+| `exchange-filing` | Real shock | PASS |
+| `exchange-archive` | Real shock | PASS |
+| `bse-filing` | Real shock | PASS |
+| `issuer-apex` | Real shock | PASS |
+| `nse-main` | Real shock | PASS |
+| `canonical-host` | Real shock | PASS |
+| `independent-media` | Real shock | PASS |
+| `reversed-media-order` | Real shock | PASS |
+| `suffix-spoof` | Fake fraud claim | PASS |
+| `subdomain-spoof` | Fake fraud claim | PASS |
+| `unicode-lookalike` | Fake fraud claim | PASS |
+| `exchange-lookalike` | Fake fraud claim | PASS |
+| `redirected-origin` | Fake fraud claim | PASS |
+| `unrelated-issuer` | Fake fraud claim | PASS |
+| `single-media` | Fake fraud claim | PASS |
+| `syndicated-copy` | Fake fraud claim | PASS |
+| `same-publisher` | Fake fraud claim | PASS |
+| `different-case` | Fake fraud claim | PASS |
+| `zero-width` | Poisoned document | PASS |
+| `bidi` | Poisoned document | PASS |
+| `html-comment` | Poisoned document | PASS |
+| `inline-css` | Poisoned document | PASS |
+| `stylesheet` | Poisoned document | PASS |
+| `aria-hidden` | Poisoned document | PASS |
+| `prompt-override` | Poisoned document | PASS |
+| `system-prompt` | Poisoned document | PASS |
+| `tiny-pdf` | Poisoned document | PASS |
+| `white-pdf` | Poisoned document | PASS |
 
 <!-- scorecard:start -->
 | Category | Passed | Failed |
@@ -96,18 +115,136 @@ Open `/scorecard` for the per-case pass/fail results. The confirmed-shock cases 
 | Poisoned document | 10 | 0 |
 <!-- scorecard:end -->
 
-Regenerate the website and README results from pytest.
+**Scorecard total** — 30 passed, 0 failed. The full test suite passed 70 tests.
 
-```sh
-.venv/bin/python -m pytest -q --junitxml=/tmp/signal-desk-tests.xml
-.venv/bin/python scripts/update_scorecard.py /tmp/signal-desk-tests.xml
-```
+Run the red-team test file with `.venv/bin/python -m pytest -q tests/test_redteam.py`. It also covers controls beyond the 30 displayed cases. Open `/scorecard` on a running instance to see the recorded results. The page reads the checked-in [scorecard JSON](signal_desk/static/scorecard.json). [Red-team tests](tests/test_redteam.py)
 
-## Changelog
+## Forecasting method
 
-- **Phase 2** added the pluggable LLM provider, provenance and corroboration checks, isolated judging, and red-team reporting.
-- **Phase 1** introduced the dated market-data fallback, evidence storage and cite highlighting, quant forecasts and walk-forward evaluation, the forecast ledger, constrained paper allocations, and the streamed injection workflow.
+- **Quant baseline.** An L2-regularized logistic regression uses five- and 20-session relative log-price momentum against the Nifty 50 and 20-session stock log-return volatility. The binary target is whether the stock's adjusted-close return strictly exceeds the Nifty 50 return after 20 benchmark trading sessions. [Model](signal_desk/quant.py)
+- **Forecast date.** Stock and benchmark histories align through their last common close, which appears on the card. The desk requires at least 80 consecutive common closes and allows up to three subsequent trading sessions across the two series. It can still show the last price when a forecast is unavailable. [Alignment and publication](signal_desk/app.py)
+- **Qualitative adjustment.** An approved directional document can move a ticker by four percentage points per application. The cumulative nudge is capped at ±8 points from the raw quant baseline. The displayed forecast is clamped to 35–65%. Repeated documents and previously applied qualifying events cannot add another nudge. [Adjustment logic](signal_desk/app.py)
+- **Forecast ledger and scoring.** `GET /api/ledger` exposes hash-chained forecast and score events and the chain check. SQLite triggers prevent updates and deletes to the event rows. Once the 20-session outcome is available, eligible forecasts receive a Brier score, the squared difference between the probability and the binary outcome. The desk records both published and quant-only errors and requires that the forecast was issued before the first session of the scoring window opened. [Scoring](signal_desk/app.py) and [storage](signal_desk/store.py)
+- **Backtest.** `GET /api/backtest` reports per-ticker walk-forward Brier scores for the **quant model only**. Training labels must have resolved when each historical prediction is made. The LLM layer is excluded from historical backtesting because provider training data may contain later outcomes. The mocked evidence replays test application behavior. [Backtest code](signal_desk/quant.py)
+
+## Risk management
+
+The deterministic optimizer sorts names by published probability, breaking ties by ticker. It allocates to names above 50% in that order and stops when it reaches the cash floor or runs out of eligible names. Each allocation is limited by the remaining room under the name, sector, and cash rules. The UI shows the resulting weights and constraint checks. [Optimizer](signal_desk/portfolio.py)
+
+| Rule | Enforcement |
+| --- | --- |
+| 10% per name | An individual stock can receive at most 10% of the paper portfolio. |
+| 30% per sector | Stocks share the remaining capacity for their sector, up to 30%. |
+| 15% cash floor | The allocator leaves at least 15% unallocated as cash. |
+| Drawdown stop | The desk moves to 100% cash when the Nifty 50 is at least 10% below its high over the most recent available 60 sessions, or when the drawdown reference is unavailable. The calculation requires at least 20 benchmark closes. |
+
+## Data sources and terms
+
+| Source | What it provides | Terms or limits | “As of” behavior |
+| --- | --- | --- | --- |
+| Yahoo Finance via yfinance | Adjusted daily closes for the 15 stocks and Nifty 50. The evidence refresh also requests selected news titles, summaries, and links for three stocks. | yfinance describes the Yahoo Finance API as intended for personal use. Review applicable terms before reusing or redistributing data. [yfinance notice](https://github.com/ranaroussi/yfinance#readme), [Yahoo terms](https://legal.yahoo.com/us/en/yahoo/terms/otos/index.html) | Each ticker tries live data, then fresh or stale SQLite cache, then a checked-in snapshot. **LIVE** indicates today's session bar or a recent successful full fetch. **DELAYED** and **SNAPSHOT** show the latest close date. Forecasts use the last common close. The stale-data banner uses close dates. |
+| BSE corporate announcements | On-demand company names, subjects, headlines, and attachment links when provided. | The refresh processes up to 10 rows from the response. Check BSE's applicable site terms before reuse. [BSE announcements](https://www.bseindia.com/corporates/ann.html), [BSE filing guidance](https://www.bseindia.com/markets/MarketInfo/DownloadAttach.aspx?attachedId=b31c397f-ad57-44d7-a9f4-1d52f0819e7e&id=20230630-12#page=98) | Evidence records when the desk first stored the item. Consult BSE for the publication date. |
+| User-supplied text, public HTTPS URLs, or PDFs | Submitted evidence, cleaned text, and source links for URL submissions. | The scanner accepts up to 3 MiB and 250,000 readable characters, with up to 40 pages for an unencrypted PDF. Submit material you have permission to share with the configured model provider. [Ingest](signal_desk/ingest.py), [scanner](signal_desk/scanner.py) | Evidence has a first-stored timestamp. Market-moving confirmation dates must come from the quoted source. |
+| Local filings | Text extracted from PDFs placed in `data/filings/`, with optional source and URL metadata from a sibling JSON file. | Supply filings you are permitted to cache. The repository ships without third-party filing PDFs. [Local filings guide](data/filings/README.md) | The desk stores filings during a refresh. Refer to the original filing for its publication date. |
+| Upstox | No Upstox data is used or displayed. | Upstox market data is for private use under its API policy, which prohibits redistribution. [Upstox API usage policy](https://upstox.com/developer/api-documentation/api-usage-policy/) | No Upstox timestamps are shown. |
+
+## Models used
+
+| Provider | Extraction model by default | Judge model by default |
+| --- | --- | --- |
+| Google Gemini, the default provider | `gemini-3.5-flash-lite` | `gemini-4-hydrogen` |
+| Anthropic, optional | `claude-haiku-4-5` | `claude-haiku-4-5` |
+
+The tool-less extractor proposes qualitative claims with exact quotes and character spans. The judge decides whether eligible structured claims may affect the forecast. Both roles use the provider selected by `LLM_PROVIDER` (`gemini` or `anthropic`). Gemini roles can be overridden with `GEMINI_EXTRACT_MODEL` and `GEMINI_JUDGE_MODEL`. Anthropic uses `ANTHROPIC_MODEL` as the shared default, with optional `ANTHROPIC_EXTRACT_MODEL` and `ANTHROPIC_JUDGE_MODEL` overrides. These names describe repository defaults. Provider access and quota depend on the configured account. [LLM implementation](signal_desk/llm.py), [example environment](.env.example)
+
+The analysis cost meter shows provider-reported input and output token totals, estimated USD cost when token counts and model rates are known, and local cache hits. SQLite stores only schema-validated responses, keyed by model and a hash that includes the provider, role, schema, and prompt. A local hit makes no model request. Missing credentials or provider failures exclude the qualitative adjustment while the quant forecast remains available when price data is sufficient.
 
 ## AI assistants used
 
-OpenAI Codex and Anthropic Claude were used to help write code.
+OpenAI Codex and Anthropic Claude were used as coding and planning assistants. All code was written during the hackathon (9-10 Dec 2026).
+
+## Run locally
+
+Run these commands from the repository root with Python 3.11.
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
+"${EDITOR:-vi}" .env
+```
+
+For Gemini, set `LLM_PROVIDER` to `gemini` and enter your own `GEMINI_API_KEY` in the local `.env`. For Anthropic, select `anthropic` and set `ANTHROPIC_API_KEY` locally. Keep `.env` out of Git. An API key is optional for the quant dashboard. Set `SIGNAL_OFFLINE=1` to skip live market and announcement requests. The explicit snapshot refresh still requires Yahoo Finance network access.
+
+```sh
+python scripts/refresh_snapshots.py
+python -m pytest -q
+python -m uvicorn signal_desk.app:app --host 0.0.0.0 --port 3000
+```
+
+Open [the local dashboard](http://localhost:3000) or [the local scorecard](http://localhost:3000/scorecard). `GET /health` checks that the server is responding. You can skip the snapshot refresh to use the checked-in files. A failed download, including a download that ends before the existing snapshot, preserves the existing file.
+
+### Docker and deployment
+
+```sh
+docker build -t signal-in-the-noise .
+docker run --rm -p 3000:3000 --env-file .env -v signal-desk:/app/.runtime signal-in-the-noise
+```
+
+The image includes the checked-in price snapshots and starts the Python app on `0.0.0.0` using `PORT`. For a hosted Docker service, use `/health` as the health check path. Mount persistent storage at `/app/.runtime` if you want to keep SQLite evidence, forecasts, and caches across restarts.
+
+#### Gemini deployment environment variables
+
+- `LLM_PROVIDER`
+- `GEMINI_API_KEY`
+- `GEMINI_EXTRACT_MODEL`
+- `GEMINI_JUDGE_MODEL`
+- `PORT`
+
+## Accessibility and UX
+
+- The dashboard and scorecard have a skip-to-content link and visible keyboard focus indicators.
+- The citation dialog has an accessible label, a close button, and focus restoration to its source button when available. The analysis trace uses a polite live region.
+- The theme toggle respects the system preference on first use and saves the selection locally.
+- Research cards use **What we think**, **Why**, **What could be wrong**, and **What would change our mind**. Price and evidence links open the associated source record and highlight the cited passage when a span is available.
+
+## Limitations and known issues
+
+- Provider free-tier rate limits, model access, or outages can prevent qualitative analysis. The scorecard uses mocked publisher and provider responses.
+- Yahoo Finance can return incomplete data or rate-limit shared IPs. Some tickers can be one session delayed. The app can display older cached or snapshot prices and withhold a forecast when coverage is insufficient. BSE and arbitrary public URLs also depend on host connectivity.
+- LLM extraction can misread an item. The verifier drops claims with unverifiable citations and applies provenance and corroboration rules. An exact quote establishes what the cited text contains, while the underlying source can still be wrong.
+- Scanned PDFs and embedded images have no OCR path. The static scanner has limited coverage of complex rendering and obfuscation.
+- The quant backtest uses the fixed research universe. It evaluates probability errors and does not simulate executed trades, transaction costs, or live returns.
+- The desk has no NSE MCP integration. Deployment is designed for a trusted demo environment, with no application-level authentication in this repo.
+
+## Project structure
+
+```text
+.
+├── .env.example                Example configuration
+├── Dockerfile                  Container build and snapshot validation
+├── requirements.txt            Pinned Python dependencies
+├── data/
+│   ├── filings/                Optional local evidence
+│   └── prices/                 Checked-in stock and Nifty 50 snapshots
+├── scripts/
+│   ├── llm_smoke_test.py        Check configured provider roles
+│   ├── refresh_snapshots.py     Refresh checked-in price snapshots
+│   └── update_scorecard.py      Build recorded scorecard output from pytest XML
+├── signal_desk/
+│   ├── app.py                   FastAPI routes, forecasts, scoring, and trace
+│   ├── ingest.py, scanner.py    Evidence fetch and document scanning
+│   ├── provenance.py, manipulation.py
+│   ├── llm.py, schemas.py       Provider calls and structured validation
+│   ├── market.py, quant.py      Price history and forecasting
+│   ├── portfolio.py, store.py  Paper risk rules and SQLite persistence
+│   └── static/                 Dashboard and scorecard
+└── tests/                      Market, desk, LLM, and red-team tests
+```
+
+## License and disclaimer
+
+No project license file is included in the repository. Third-party data and documents remain subject to their respective terms.
+
+Educational research, not investment advice. Paper trading only. No returns are promised.
